@@ -22,6 +22,10 @@
         text-align: left;
       }
 
+      .bar {
+        letter-spacing: -1px;
+      }
+
       .secret {
         color: #000000;
         margin-top: 40px;
@@ -36,10 +40,10 @@
   </head>
   <body>
     <div class="tracker">
-      👥: ⬜️⬜️⬜️⬜️⬛️⬛️⬛️<br>
-      🎵: ⬛️⬛️<br>
-      🏠: ⬛️⬛️⬛️⬛️⬛️⬛️⬛️<br>
-      🧭: ⬜️⬜️⬜️⬜️
+      👥: <span class="bar">▓▓▓▓░░░</span><br>
+      🎵: <span class="bar">░░</span><br>
+      🏠: <span class="bar">░░░░░░░</span><br>
+      🧭: <span class="bar">▓▓▓▓</span>
     </div>
 
     <div class="secret">go away</div>
