@@ -1,13 +1,47 @@
 <!DOCTYPE html>
 <html>
   <head>
+    <meta charset="utf-8">
     <title>progress</title>
+    <style>
+      body {
+        background-color: #000000;
+        color: #ffffff;
+        font-family: "Courier New", Courier, monospace;
+        font-size: 24px;
+        line-height: 1.8;
+        margin: 0;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+      }
+
+      .tracker {
+        text-align: left;
+      }
+
+      .secret {
+        color: #000000;
+        margin-top: 40px;
+        font-size: 16px;
+      }
+
+      .secret::selection {
+        background: #ffffff;
+        color: #000000;
+      }
+    </style>
   </head>
   <body>
-    👥: ⬜️⬜️⬜️⬜️⬛️⬛️⬛️<br>
-    🎵: ⬛️⬛️<br>
-    🏠: ⬛️⬛️⬛️⬛️⬛️⬛️⬛️<br>
-    🧭: ⬜️⬜️⬜️⬜️
-    <!-- go away -->
+    <div class="tracker">
+      👥: ⬜️⬜️⬜️⬜️⬛️⬛️⬛️<br>
+      🎵: ⬛️⬛️<br>
+      🏠: ⬛️⬛️⬛️⬛️⬛️⬛️⬛️<br>
+      🧭: ⬜️⬜️⬜️⬜️
+    </div>
+
+    <div class="secret">go away</div>
   </body>
 </html>
