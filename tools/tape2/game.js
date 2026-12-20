@@ -309,6 +309,75 @@ class Game {
     this.screen = "black";
     this.layers = [];
     this.tick = 0;
+    this.mpSetup();
+  }
+
+  /* ---------------------------------------------------------------
+     MULTIPLAYER (tools/multiplayer.js, Mp)
+     The HOST runs the AI, the clock, the office visits and the music box.
+     Everybody else receives the host's state (snapshots) and sends events.
+     Everything below only does something while Mp.active.
+     --------------------------------------------------------------- */
+  mpSetup() {
+    Mp.init({
+      tape: TAPE, maxNight: 6, getGame: () => this,
+      // the parts of game.n the host sends to everybody (5 times a second)
+      syncPaths: ["hour", "clock", "at", "ai", "visit", "bbIn", "mangleIn", "mangleAttack", "puppet", "musicBox", "foxy", "endo", "shadow"],
+      start: level => { this.level = level; this.died = false; this.startNight(); },
+      onSnap: old => this.mpSnap(old),
+      onEvent: (name, arg, from) => this.mpEvent(name, arg, from),
+      onFlashStart: kind => { if (kind === "hall" && Mp.isHost() && this.n && this.screen === "night") this.flashedHall(); },   // another player's flash counts for Endo
+    });
+  }
+  // The world as the AI sees it: ANY player's mask / cameras count
+  worldMask() { return this.n.maskUp || Mp.anyMask(); }
+  worldCams() { return this.n.camsUp || Mp.anyCams(); }
+  // Everybody (me and the others) has the mask fully on
+  teamMasked() { return this.n.maskUp && this.n.maskFrame === 0 && Mp.allMasked(); }
+  // Pull everyone's monitor down (the host decides, everybody does it)
+  forceDownAll() { if (Mp.active) Mp.event("forceDown"); this.forceMonitorDown(); }
+  // Tell the others what I am doing + publish my lights (called every update of a night)
+  mpPublish() {
+    const n = this.n;
+    Mp.setState({ cam: n.camsUp ? n.cam : null, mask: n.maskUp && !n.maskFrame, mon: n.monitorUp || n.monitorFrame > 0, night: true });
+    Mp.setFlash("hall", n.flash); Mp.setFlash("ventL", n.ventL); Mp.setFlash("ventR", n.ventR);
+    const camKind = n.camFlash ? "cam" + n.cam : null;
+    if (this.mpCamKind && this.mpCamKind !== camKind) Mp.setFlash(this.mpCamKind, false);
+    if (camKind) Mp.setFlash(camKind, true);
+    this.mpCamKind = camKind;
+  }
+  // Which lights are on for me: mine OR another player's
+  mpLit() {
+    const n = this.n;
+    return { hall: n.flash || Mp.flashing("hall"), ventL: n.ventL || Mp.flashing("ventL"), ventR: n.ventR || Mp.flashing("ventR") };
+  }
+  // The host's state changed: glitch the camera I watch and play the footsteps (the host plays them itself in step())
+  mpSnap(old) {
+    const n = this.n;
+    if (old.at) for (const [who, at] of Object.entries(n.at)) {
+      const was = old.at[who];
+      if (was === at) continue;
+      if (n.camsUp && (was === n.cam || at === n.cam)) this.camGlitch();
+      if (at === 5 || at === 6 || at === "ventL" || at === "ventR") {
+        this.sp.steps.setVolume(at === "ventL" || at === "ventR" ? 60 : 30);
+        this.sp.steps.play("Left Vent", pick(["ventwalk1", "ventwalk2"]));
+      }
+      if (who === "bb" && at === "office") { this.sp.bb.setVolume(100); this.sp.bb.play("BB in the office", "echo4b"); }
+      else if (who === "bb") this.sp.bb.play("BB", pick(["Hello?", "Hi!", "Laugh"]));
+    }
+    if (old.visit === null && n.visit) { this.sp.steps.setVolume(60); this.sp.steps.play("Left Vent", "ventwalk1"); }
+  }
+  // Things that happen on the OTHER computers
+  mpEvent(name, arg, from) {
+    const n = this.n;
+    if (this.screen !== "night" || !n) return;
+    if (name === "forceDown") this.forceMonitorDown();
+    else if (name === "scare") this.jumpscare(arg, true);                 // somebody got caught: everybody gets caught
+    else if (name === "stare") { if (!n.stare && !n.jumpscare) this.startStare(); }
+    else if (name === "flicker") this.officeFlicker(arg, true);
+    else if (name === "puppet") { if (n.puppet === 0) this.puppetComes(true); }
+    else if (name === "sixam") { if (!n.frozen) this.sixAM(true); }
+    else if (name === "air") { if (Mp.isHost()) this.airPanic(); }        // a player ran out of air: the host moves everyone closer
   }
 
   makeSpeakers() {
@@ -328,6 +397,7 @@ class Game {
   update() {
     this.smooth.snapshot();
     this.tick++;
+    Mp.tick();
     if (!this.paused) {
       this.scripts.update();
       if (this.screen === "title") this.updateTitle();
@@ -357,7 +427,8 @@ class Game {
   go(screen) {
     if (screen !== "night") ItemBar.show(false);          // item bar: nights only
     Pause.game = this;
-    Pause.showButton(Pause.allowed(screen));              // II button: title, custom night and nights
+    Pause.showButton(Pause.allowed(screen) && !Mp.active);   // II button: title, custom night and nights (not in multiplayer)
+    if (screen !== "night" && Mp.active) Mp.reset();       // tell the others I am not in the night any more
     this.scripts.stopAll();
     this.layers = [];
     this.screen = screen;
@@ -508,6 +579,7 @@ class Game {
       // (parental "story mode only" hides both)
       { id: "night6",   label: W("Title menu", "6th Night"),  show: this.progress.beat5 && !Global.storyOnly() },
       { id: "custom",   label: W("Title menu", "It's still dark."), show: !Global.storyOnly() },
+      { id: "multi",    label: W("Title menu", "Multiplayer"), show: !Global.storyOnly() && !Story.on },
     ].filter(i => i.show);
     items.forEach((it, i) => { it.x = 46; it.y = 222 + i * 26; });
     return items;
@@ -528,6 +600,7 @@ class Game {
     // right after the GET READY run: the title is "Eddies Riceria" (just this once)
     this.titleRiceria = !!this.riceria;
     this.riceria = false;
+    if (Mp.active) Mp.showRoom();                           // multiplayer: back to the lobby for the next night
     this.smooth.jump("titleFade", 0);
     this.scripts.run("title", function* () {
       for (let i = 1; i <= 30; i++) { this.smooth.set("titleFade", i / 30); yield; }
@@ -579,6 +652,7 @@ class Game {
     if (id === "continue") return this.startIntro();
     if (id === "night6") { this.level = 6; return this.startIntro(); }
     if (id === "custom") return this.showCustom();
+    if (id === "multi") return Mp.openLobby();           // lobby, chat and voice (tools/multiplayer.js)
   }
 
   drawTitle(ctx, a) {
@@ -714,7 +788,7 @@ class Game {
     this.runPhone();
     this.runCameraPan();
     this.runExtras();
-    if (L === 1) this.showHelp();
+    if (L === 1 && !Mp.active) this.showHelp();
     // shop items (see ITEMS in global.js)
     n.time = 0;                  // seconds into the night (item timers)
     n.trap = null;               // camera number, "hall", "ventL" or "ventR"
@@ -725,9 +799,9 @@ class Game {
     n.maskLock = 0;              // seconds until the mask can go back on (after running out of air)
     n.hurt = 0;                  // seconds of the dark red "can't breathe" edges left
     ItemBar.attach(this);
-    ItemBar.show(true);
+    ItemBar.show(!Mp.active);                // shop items are off in multiplayer (they change the AI)
     Pause.attach(this);
-    Pause.showButton(true);
+    Pause.showButton(!Mp.active);
   }
 
   // A short how-to on the first night
@@ -753,7 +827,8 @@ class Game {
   updateClock() {
     const n = this.n;
     n.time += TICK;
-    n.clock += TICK * (n.camsUp ? CAM_TIME_SPEED : 1);    // the night goes a little faster while you watch the cameras
+    if (Mp.isClient()) return;                            // multiplayer: the host keeps the time (hour and clock arrive in its snapshots)
+    n.clock += TICK * (this.worldCams() ? CAM_TIME_SPEED : 1);    // the night goes a little faster while somebody watches the cameras
     if (n.clock < 70) return;
     n.clock -= 70;
     n.hour++;
@@ -762,7 +837,7 @@ class Game {
     if (extra) for (const [k, v] of Object.entries(extra)) n.ai[k] += v;
     if (this.level >= 2 && this.level <= 6 && (n.hour === 3 || n.hour === 5))
       for (const k of Object.keys(n.ai)) if (n.ai[k] > 0 && k !== "golden") n.ai[k] = Math.min(20, n.ai[k] + 1);
-    if (n.hour === 6) this.sixAM();
+    if (n.hour === 6) { if (Mp.active) Mp.event("sixam"); this.sixAM(); }
   }
 
   /* --------------------------------------------------------------
@@ -990,9 +1065,9 @@ class Game {
     // at a vent opening or in the hall: the last step into the office
     if (next === "office") {
       // a mask on while they are at the vent sends them back (they think you are one of them)
-      if ((here === "ventL" || here === "ventR") && n.maskUp) return this.sendBack(who);
-      // they only sneak in while you are looking at the cameras
-      if (!n.camsUp || this.taken("office", who)) return;
+      if ((here === "ventL" || here === "ventR") && this.worldMask()) return this.sendBack(who);
+      // they only sneak in while somebody is looking at the cameras
+      if (!this.worldCams() || this.taken("office", who)) return;
       if (who === "bb") return this.bbEnters();
       if (who === "mangle") return this.mangleEnters();
       n.at[who] = "office";
@@ -1069,8 +1144,9 @@ class Game {
     }
     f.timer -= TICK;
     if (f.timer <= 0) {
-      if (n.flash && !n.maskUp && !n.camsUp) { f.timer = 1; return; }   // he will not lunge into the light
-      if (n.camsUp) this.forceMonitorDown();
+      if ((n.flash || Mp.flashing("hall")) && !this.worldMask() && !this.worldCams()) { f.timer = 1; return; }   // he will not lunge into the light
+      if (Mp.active) { this.forceDownAll(); Mp.event("stare"); }     // everybody plays the stare
+      else if (n.camsUp) this.forceMonitorDown();
       this.startStare();                       // he does not kill you right away: the stare minigame
     }
   }
@@ -1176,13 +1252,13 @@ class Game {
     if (!v.started) {
       // waiting for you to put the monitor down (they pull it down after a while)
       v.t += TICK;
-      if (v.t > 7 && n.camsUp) this.forceMonitorDown();
-      if (!n.monitorUp && !n.monitorFrame) { v.started = true; v.t = 0; this.officeFlicker(true); }
+      if (v.t > 7 && this.worldCams()) this.forceDownAll();
+      if (!n.monitorUp && !n.monitorFrame && !Mp.anyMonitor()) { v.started = true; v.t = 0; this.officeFlicker(true); }
       return;
     }
     v.t += TICK;
     const grace = this.level <= 2 ? 1.6 : 1.1;
-    if (n.maskUp && n.maskFrame === 0) {
+    if (this.teamMasked()) {                 // multiplayer: EVERY player must wear the mask
       v.masked += TICK;
       if (v.masked > (v.leaveAt || (v.leaveAt = randFloat(3, 5.5)))) {
         // they give up and go back
@@ -1195,11 +1271,12 @@ class Game {
       }
       return;
     }
-    if (v.masked > 0 && !n.maskUp) return this.jumpscare(v.who);     // took the mask off too early
+    if (v.masked > 0 && !this.teamMasked()) return this.jumpscare(v.who);     // somebody took the mask off too early
     if (v.t > grace) this.jumpscare(v.who);
   }
-  officeFlicker(on) {
+  officeFlicker(on, remote) {
     const sp = this.sp;
+    if (Mp.active && !remote && Mp.isHost()) Mp.event("flicker", on);
     if (on) { sp.flicker.setVolume(100); sp.flicker.play("Light Left", "ComputerInteriorLong_EVL02_2"); }
     else { sp.flicker.stopAll(); sp.flicker.play("Sprite21", "recording1"); }
   }
@@ -1213,7 +1290,7 @@ class Game {
     if (n.puppet > 0) return;
     const ai = n.ai.puppet;
     const secondsToEmpty = 150 - ai * 5;
-    n.musicBox -= TICK / secondsToEmpty * Global.drain() * (n.maskUp ? MASK_MUSIC_SPEED : 1);   // (chicken mode: 3x slower; faster under the mask)
+    n.musicBox -= TICK / secondsToEmpty * Global.drain() * (this.worldMask() ? MASK_MUSIC_SPEED : 1);   // (chicken mode: 3x slower; faster under the mask)
     // the tune plays only while you watch camera 11
     this.sp.musicbox.setVolume(n.camsUp && n.cam === 11 ? 55 : 0);
     if (n.musicBox <= 0) { n.musicBox = 0; this.puppetComes(); }
@@ -1225,8 +1302,9 @@ class Game {
     if (this.tick % 9 === 0) this.sp.windup.play("Wind up", "windup2");
     if (n.musicBox === 1) this.unlock("wound");
   }
-  puppetComes() {
+  puppetComes(remote) {
     const n = this.n, sp = this.sp;
+    if (Mp.active && !remote) Mp.event("puppet");
     n.puppet = 1;
     sp.musicbox.stopAll();
     sp.jack.setVolume(5);
@@ -1240,7 +1318,7 @@ class Game {
       yield randFloat(6, 14);
       n.puppet = 4;
       if (n.camsUp) this.forceMonitorDown();
-      this.jumpscare("puppet");
+      if (!Mp.isClient()) this.jumpscare("puppet");       // (in multiplayer the host decides, everybody else gets the scare from it)
     }.call(this));
   }
 
@@ -1310,6 +1388,12 @@ class Game {
     n.maskLock = OUT_OF_AIR;
     n.hurt = OUT_OF_AIR;
     this.gasp();
+    if (Mp.isClient()) { Mp.toHost("air"); return; }       // multiplayer: the host moves everybody closer
+    this.airPanic();
+  }
+  // The AI part of running out of air (only the host runs it in multiplayer)
+  airPanic() {
+    const n = this.n;
     // everyone moving tonight takes 1 or 2 steps closer
     for (const who of Object.keys(PATHS)) {
       if (n.ai[who] <= 0) continue;
@@ -1445,9 +1529,11 @@ class Game {
     this.updateBars();
     this.updateOxygen();
     this.updateLights();
-    this.updateCharacters();
-    this.updateVisit();
-    this.updateMusicBox();
+    if (!Mp.isClient()) {                    // (multiplayer: only the host runs the AI, the office visits and the music box)
+      this.updateCharacters();
+      this.updateVisit();
+      this.updateMusicBox();
+    } else if (n.puppet === 0) this.sp.musicbox.setVolume(n.camsUp && n.cam === 11 ? 55 : 0);   // the tune on camera 11 for everybody
     this.updateGolden();
     this.updatePhone();
     this.updateThrow();
@@ -1467,6 +1553,7 @@ class Game {
       if (k === "mask") this.toggleMask();
       if (k === "cams") this.toggleMonitor();
     }
+    if (Mp.active) this.mpPublish();         // tell the others about my camera, mask, monitor and lights
   }
 
   // The two bars at the bottom: move the mouse over them (move off and back to use again)
@@ -1809,10 +1896,11 @@ class Game {
   /* =================================================================
      JUMPSCARES, DEATH, 6 AM
      ================================================================= */
-  jumpscare(who) {
+  jumpscare(who, remote) {
     const n = this.n;
     if (n.jumpscare || n.frozen) return;
-    if (this.panSave(who)) return;              // the frying pan (shop item): BONK, you live
+    if (Mp.active && !remote) Mp.event("scare", who);      // one caught = all caught
+    if (!Mp.active && this.panSave(who)) return;   // the frying pan (shop item): BONK, you live (not in multiplayer)
     this.scripts.stop("night", "puppet", "ring", "phone", "monitor", "mask");
     n.phone = "off";
     n.halluc = null;
@@ -1840,8 +1928,8 @@ class Game {
     Sound.stopAll();
     this.scripts.run("dead", function* () {
       yield* this.playGuide(this.killer);
-      // 1 in 3 deaths go to a minigame, picked by who caught you
-      if (chance(3)) return this.startMinigame(MINIGAME_FOR[this.killer]);
+      // 1 in 3 deaths go to a minigame, picked by who caught you (not in multiplayer: the lobby is waiting)
+      if (!Mp.active && chance(3)) return this.startMinigame(MINIGAME_FOR[this.killer]);
       const over = this.overlay(null, null, { fade: 0, paint: ctx => this.text(ctx, W("Game over", "GAME OVER"), 470, 350,
         { size: 20, align: "right", font: "Press Start 2P" }) });
       yield* this.fade(over, 1, 20);
@@ -1874,7 +1962,7 @@ class Game {
     this.removeOverlay(L);
   }
 
-  sixAM() {
+  sixAM(remote) {
     const n = this.n;
     this.scripts.stop("night", "puppet", "ring", "phone", "monitor", "mask");
     n.frozen = true; n.phone = "off"; n.halluc = null;
@@ -1991,6 +2079,7 @@ class Game {
 
   nightWon() {
     const L = this.level, n = this.n;
+    if (Mp.active) return this.showTitle();              // multiplayer: no solo progress, back to the lobby
     if (L <= 6) this.unlock("night" + L);
     if (n && n.battery >= 50) this.unlock("battery");
     // Story Mode: the database adds EXP; nights 1-4 go straight to the pop-up, 5+ show their ending first
@@ -2353,10 +2442,11 @@ class Game {
     const n = this.n;
     const ox = SX(pan), oy = 180;
     // which light is on decides the office picture
+    const lit = this.mpLit();                   // my lights OR another player's lights (multiplayer)
     let base = "000";
-    if (n.flash) base = "010";
-    else if (n.ventL) base = "100";
-    else if (n.ventR) base = "001";
+    if (lit.hall) base = "010";
+    else if (lit.ventL) base = "100";
+    else if (lit.ventR) base = "001";
     const v = n.visit && n.visit.started ? n.visit : null;
     // someone in the office: the lights flicker
     const flick = v && !n.maskUp ? (this.tick % 6 < 2 ? -85 : 0) : 0;
@@ -2375,15 +2465,15 @@ class Game {
       const kind = name.startsWith("hall") ? "hall" : name.startsWith("vent") ? "vent" : "creep";
       if (s) inPicture(ctx, room, ox, oy, 150, () => drawActor(ctx, name.split("-")[1], s.box, { kind, ...s, shade: addShade(s.shade, flick) }));
     };
-    if (n.flash) {
+    if (lit.hall) {
       for (const [who, at] of Object.entries(n.at)) if (at === "hall") pose("hall-" + who);
       if (n.golden === "hall") pose("hall-golden");
     }
-    if (n.ventL) {
+    if (lit.ventL) {
       for (const [who, at] of Object.entries(n.at)) if (at === "ventL") pose("ventL-" + who);
       if (n.endo && n.at.bb !== "ventL") pose("ventL-endo");
     }
-    if (n.ventR) for (const [who, at] of Object.entries(n.at)) if (at === "ventR") pose("ventR-" + who);
+    if (lit.ventR) for (const [who, at] of Object.entries(n.at)) if (at === "ventR") pose("ventR-" + who);
     if (v && v.who !== "tbonnie") pose("in-" + v.who);
     // (the desk and fan are part of Aidan's office picture now)
     // the prizes from the custom night, on the desk
@@ -2414,7 +2504,7 @@ class Game {
   drawCams(ctx, a) {
     const n = this.n, c = n.cam;
     const group = "Cam" + c;
-    const light = n.camFlash;
+    const light = n.camFlash || Mp.flashing("cam" + c);       // my flashlight OR another player's on this camera
     const x = 240 + this.smooth.at("camPan", a);
     const room = pic(group, light ? "light" : "dark");
     draw(ctx, room, x, 180, { size: 150 });
@@ -2445,6 +2535,15 @@ class Game {
     if (Math.floor(this.tick / 15) % 2 === 0)
       draw(ctx, pic("Map", "lit" + c), SX(139) + r[0] * 0.45, SY(-73) + r[1] * 0.45, { size: 45 });
     this.text(ctx, CAMS[c], 292, 178, { size: 12, shadow: "#000" });
+    if (Mp.active) {
+      // little guys on the camera buttons for the other players who are watching them, and their names here
+      for (const id of Object.keys(CAMS)) {
+        const cb = MAP_BUTTONS[id]; if (!cb) continue;
+        Mp.drawViewerIcons(ctx, SX(139) + cb[0] * 0.45 - 6, SY(-73) + cb[1] * 0.45 - 16, Number(id));
+      }
+      const who = Mp.viewers(c);
+      if (who.length) this.text(ctx, "+ " + who.join(", "), 292, 192, { size: 9, color: "#7bed9f", shadow: "#000" });
+    }
     this.drawItemsOnMap(ctx);                  // bear trap + x-ray glasses (shop items)
     // music box controls on camera 11
     if (c === 11) {
@@ -2497,6 +2596,7 @@ class Game {
       else draw(ctx, pic("Sprite7", red ? "REDALERT!" : "Normal alert"), SX(205), SY(-61), { size: 25 });
     }
     this.drawPhone(ctx, a);
+    if (Mp.active) Mp.drawBanner(ctx, 480);              // "NAME HAS THE MASK ON"
   }
 
   /* =================================================================
