@@ -48,9 +48,11 @@ const Files = {
   black(img) {
     if (!this.blacks.has(img)) {
       const c = document.createElement("canvas");
-      c.width = img.naturalWidth || img.width; c.height = img.naturalHeight || img.height;
+      // light mode (tools/lowend.js): the black copy is only a silhouette, so half size is plenty (saves memory)
+      const s = typeof LowEnd !== "undefined" && LowEnd.on ? 0.5 : 1;
+      c.width = Math.max(1, Math.round((img.naturalWidth || img.width) * s)); c.height = Math.max(1, Math.round((img.naturalHeight || img.height) * s));
       const g = c.getContext("2d");
-      g.drawImage(img, 0, 0);
+      g.drawImage(img, 0, 0, c.width, c.height);
       g.globalCompositeOperation = "source-in";
       g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height);
       this.blacks.set(img, c);
@@ -65,7 +67,9 @@ const Files = {
     const tick = () => onProgress(++done / total);
     const loadOne = url => new Promise(res => {
       const img = new Image();
-      img.onload = () => (img.decode ? img.decode().catch(() => {}) : Promise.resolve()).then(() => res(img));
+      // light mode: do not decode everything up front (that is what ran weak PCs out of memory); the browser decodes a picture when it is first drawn
+      const lazy = typeof LowEnd !== "undefined" && LowEnd.lazyDecode;
+      img.onload = () => (img.decode && !lazy ? img.decode().catch(() => {}) : Promise.resolve()).then(() => res(img));
       img.onerror = () => { console.warn("Missing image", url); res(null); };
       img.src = url;
     });
@@ -85,7 +89,7 @@ const Files = {
     };
     // a few files at a time so the browser stays responsive
     const queue = [...imagePaths.map(u => () => loadImage(u)), ...soundPaths.map(u => () => loadSound(u))];
-    const workers = Array.from({ length: 8 }, async () => { while (queue.length) await queue.shift()(); });
+    const workers = Array.from({ length: typeof LowEnd !== "undefined" && LowEnd.on ? 4 : 8 }, async () => { while (queue.length) await queue.shift()(); });
     await Promise.all(workers);
   }
 };
@@ -279,6 +283,12 @@ function inBox(p, x, y, size, px, py, pad = 0) {
    last update, and the screen draws them part of the way between the
    old and new value, so motion looks smooth instead of steppy.
    --------------------------------------------------------------------- */
+// When memory gets tight (tools/lowend.js watchdog): drop the copies that can be made again
+if (typeof LowEnd !== "undefined") LowEnd.onPressure(() => {
+  Files.blacks.clear();
+  for (const p of pictureCache.values()) p._mask = undefined;
+});
+
 class Smooth {
   constructor() { this.now = {}; this.before = {}; }
   set(key, v) { this.now[key] = v; if (!(key in this.before)) this.before[key] = v; }
