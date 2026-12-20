@@ -169,6 +169,55 @@ class Game {
     this.makeSpeakers();
     this.screen = "black";
     this.layers = [];               // full-screen pictures on top (endings, game over...)
+    this.mpSetup();
+  }
+
+  /* ---------------------------------------------------------------
+     MULTIPLAYER (tools/multiplayer.js, Mp)
+     The HOST runs the AI scripts (Weddy, Cheddy, Endo, Eddie), the clock and the power.
+     Everybody else receives the host's state (snapshots) and sends events.
+     Doors are shared, lights are shared, camera viewers are shown.
+     Everything below only does something while Mp.active.
+     --------------------------------------------------------------- */
+  mpSetup() {
+    Mp.init({
+      tape: TAPE, maxNight: 6, getGame: () => this,
+      // the parts of game.n the host sends to everybody (5 times a second)
+      syncPaths: ["power", "hour", "clock", "ai", "bonnie", "chica", "freddy", "foxy"],
+      start: level => { this.level = level; this.died = false; this.phoneMuted = false; this.startNight(); },
+      onSnap: old => this.mpSnap(old),
+      onEvent: (name, arg) => this.mpEvent(name, arg),
+    });
+  }
+  // Is anybody (me or another player) watching the cameras / this camera room?
+  anyCams() { return this.n.camsUp || Mp.anyCams(); }
+  watching(room) { return (this.n.camsUp && this.n.camera === room) || Mp.viewers(room).length > 0; }
+  // Tell the others what I am doing + publish my lights (called every update of a night)
+  mpPublish() {
+    const n = this.n;
+    Mp.setState({ cam: n.camsUp ? n.camera : null, mon: n.monitorUp || n.monitorFrame > 0, night: true });
+    Mp.setFlash("left", n.leftLight); Mp.setFlash("right", n.rightLight);
+  }
+  // The host's state changed: black out the camera I watch when someone moves there
+  mpSnap(old) {
+    const n = this.n;
+    for (const k of ["bonnie", "chica", "freddy"]) {
+      const was = old[k] && old[k].at, now = n[k].at;
+      if (was === undefined || was === now) continue;
+      if (n.camsUp && (was === n.camera || now === n.camera)) this.interrupt();
+      if (now === "Got You") { if (k === "bonnie") n.leftLight = false; if (k === "chica") n.rightLight = false; }   // they are in: the light goes out
+    }
+  }
+  // Things that happen on the OTHER computers
+  mpEvent(name, arg) {
+    const n = this.n;
+    if (this.screen !== "night" || !n) return;
+    if (name === "door") { n[arg.side + "Door"] = arg.on; this.sp.doors.play("Door L", "SFXBible_12478"); }   // doors are shared
+    else if (name === "scare") this.jumpscare(arg, true);                  // somebody got caught: everybody gets caught
+    else if (name === "powerOut") { if (!n.powerOut) this.powerOut(); }
+    else if (name === "sixam") { if (!n.frozen) this.sixAM(); }
+    else if (name === "steps") this.footsteps(arg);
+    else if (name === "foxyRun") { if (Mp.isHost() && n.foxy.stage === 4) this.foxyRun(); }   // a player looked at the west hall
   }
 
   /* ---------------------------------------------------------------
@@ -215,6 +264,7 @@ class Game {
   update() {
     this.smooth.snapshot();
     this.tick = (this.tick || 0) + 1;
+    Mp.tick();
     if (!this.paused) {
       this.scripts.update();
       if (this.screen === "title") this.updateTitle();
@@ -245,7 +295,8 @@ class Game {
   go(screen) {
     if (screen !== "night") ItemBar.show(false);          // item bar: nights only
     Pause.game = this;
-    Pause.showButton(Pause.allowed(screen));              // II button: title, custom night and nights
+    Pause.showButton(Pause.allowed(screen) && !Mp.active);   // II button: title, custom night and nights (not in multiplayer)
+    if (screen !== "night" && Mp.active) Mp.reset();       // tell the others I am not in the night any more
     this.scripts.stopAll();
     this.layers = [];
     this.screen = screen;
@@ -341,6 +392,7 @@ class Game {
     if (Demo.on()) { this.selected = "new"; this.level = 1; }      // demo: only Night 1
     this.hovered = null;
     this.settingsHover = false;
+    if (Mp.active) Mp.showRoom();       // multiplayer: back to the lobby for the next night
     this.face = 1;                      // which flickering face picture
     this.smooth.jump("titleX", 105); this.smooth.jump("titleY", 106);
     this.titleDir = -172;               // the title text wobbles in a little circle
@@ -371,7 +423,12 @@ class Game {
     const aHover = this.mouse.x > 375 && this.mouse.y > 296 && this.mouse.y < 314;
     if (aHover && !this.achHover) this.sp.blip.play("new game", "blip3");
     this.achHover = aHover;
+    // the MULTIPLAYER button (bottom middle): not in the demo or in Story Mode
+    const mHover = this.mpButton() && this.mouse.x > 150 && this.mouse.x < 290 && this.mouse.y > 298 && this.mouse.y < 322;
+    if (mHover && !this.mpHover) this.sp.blip.play("new game", "blip3");
+    this.mpHover = mHover;
     for (const c of this.clicks) {
+      if (mHover) { Mp.openLobby(); return; }
       if (aHover) { openAchievements(); return; }
       if (sHover) { openSettings(); return; }
       if (over) { this.choose(over.id); return; }
@@ -386,6 +443,8 @@ class Game {
       } else if (k === "enter") { this.choose(this.selected); return; }
     }
   }
+
+  mpButton() { return !Demo.on() && !Story.on && !Global.storyOnly(); }
 
   // Menu words are wide boxes; only count the part with letters in it
   textHit(item) {
@@ -435,6 +494,12 @@ class Game {
     ctx.textAlign = "right"; ctx.textBaseline = "middle";
     ctx.fillStyle = this.achHover ? "#f7931e" : "#fff";
     ctx.fillText(ACH_WORD("Achievements") + "  " + got + "/" + COUNTED_ACHIEVEMENTS.length, 472, 305);
+    if (this.mpButton()) {
+      ctx.textAlign = "center"; ctx.font = '10px "Share Tech Mono"';
+      ctx.fillStyle = this.mpHover ? "#f7931e" : "#fff";
+      ctx.fillText("MULTIPLAYER", 220, 310);
+    }
+    ctx.textAlign = "right";
     // DEMO tag + countdown in the top right corner
     if (Demo.on()) {
       ctx.textBaseline = "top"; ctx.font = '10px "Share Tech Mono"'; ctx.fillStyle = "#f7931e";
@@ -546,12 +611,14 @@ class Game {
     sp.map.setVolume(0);
     sp.map.play("map", "EerieAmbienceLargeSca_MV005", { loop: true });
 
-    this.runPower();
+    if (!Mp.isClient()) {                // multiplayer: only the host runs the power and the AI
+      this.runPower();
+      this.runBonnie();
+      this.runChica();
+      this.runFoxy();
+      this.runFreddy();
+    }
     this.runPhone();
-    this.runBonnie();
-    this.runChica();
-    this.runFoxy();
-    this.runFreddy();
     this.runCameraPan();
     this.runAmbience();
     if (settings.jumpscares === "1") this.runHallucinations();
@@ -563,9 +630,9 @@ class Game {
     n.stopwatchUsed = false;
     for (const k of ["bonnie", "chica", "freddy", "foxy"]) n[k].stunUntil = 0;
     ItemBar.attach(this);
-    ItemBar.show(true);
+    ItemBar.show(!Mp.active);            // shop items are off in multiplayer (they change the AI)
     Pause.attach(this);
-    Pause.showButton(true);
+    Pause.showButton(!Mp.active);
   }
 
   // --------------------------------------------------------------
@@ -575,13 +642,14 @@ class Game {
   updateClock() {
     const n = this.n;
     n.time += TICK;
-    n.clock += TICK * (n.camsUp ? CAM_TIME_SPEED : 1);    // the night goes a little faster while you watch the cameras
+    if (Mp.isClient()) return;                            // multiplayer: the host keeps the time (hour and clock arrive in its snapshots)
+    n.clock += TICK * (this.anyCams() ? CAM_TIME_SPEED : 1);    // the night goes a little faster while somebody watches the cameras
     if (n.clock < 90) return;
     n.clock -= 90;
     n.hour++;
     if (n.hour === 2) n.ai.bonnie++;
     if (n.hour === 3 || n.hour === 4) { n.ai.bonnie++; n.ai.chica++; n.ai.foxy++; }
-    if (n.hour === 6) this.sixAM();
+    if (n.hour === 6) { if (Mp.active) Mp.event("sixam"); this.sixAM(); }
   }
 
   // --------------------------------------------------------------
@@ -590,7 +658,8 @@ class Game {
   // --------------------------------------------------------------
   usage() {
     const n = this.n;
-    return 1 + n.leftDoor + n.leftLight + n.rightDoor + n.rightLight + n.camsUp;
+    // (multiplayer: every player's lights and cameras use power)
+    return 1 + n.leftDoor + (n.leftLight || Mp.flashing("left")) + n.rightDoor + (n.rightLight || Mp.flashing("right")) + (n.camsUp ? 1 : 0) + Mp.camCount();
   }
   runPower() {
     const n = this.n;
@@ -601,6 +670,7 @@ class Game {
         const extra = this.level < 5 ? (this.level - 1) / 10 : 0.4;
         n.power -= (this.usage() + extra) * Global.drain();     // (chicken mode: 3x slower)
       }
+      if (Mp.active) Mp.event("powerOut");
       this.powerOut();
     }.call(this));
   }
@@ -796,6 +866,7 @@ class Game {
   arriveCheck(room) { if (this.n.camsUp && room === this.n.camera) this.interrupt(); }
 
   footsteps(howClose) {
+    if (Mp.active && Mp.isHost()) Mp.event("steps", howClose);      // the others hear them too
     const vol = { far: 10, close: 20, closer: 30, "very close": 40 }[howClose];
     this.sp.steps.setVolume(vol);
     this.sp.steps.play("Usage word", "deep steps");
@@ -811,7 +882,7 @@ class Game {
     // cooldown: looking at the cameras resets it, the office counts it down
     this.scripts.run("foxy", function* () {
       for (;;) {
-        if (n.camsUp) { f.cooldown = randFloat(1, 17.5); yield 1.1; }
+        if (this.anyCams()) { f.cooldown = randFloat(1, 17.5); yield 1.1; }
         else if (f.cooldown > 0) { yield 0.5; f.cooldown -= 0.5; }
         else yield;
       }
@@ -875,7 +946,7 @@ class Game {
           if (n.camsUp) this.lowerMonitor();
           return this.jumpscare("Eddie");
         }
-        if (n.camsUp && n.camera === fr.at) continue;        // you are watching him
+        if (this.watching(fr.at)) continue;        // somebody is watching him
         this.freddyRunSound();
         if (path[fr.at]) {
           const [to, vol] = path[fr.at];
@@ -883,7 +954,7 @@ class Game {
           this.sp.eddie.setVolume(vol);
         } else if (fr.at === "E. Hall Corner") {
           // he waits until you look at a different camera, then walks in (unless the door is shut)
-          yield () => n.camsUp && n.camera !== fr.at;
+          yield () => this.anyCams() && !this.watching(fr.at);
           if (n.rightDoor) { fr.at = "East Hall"; this.sp.eddie.setVolume(60); }
           else { fr.at = "Got You"; this.sp.eddie.setVolume(80); }
           this.freddyRunSound();
@@ -1075,7 +1146,7 @@ class Game {
   showCamera() {
     const n = this.n;
     this.pickRoomPictures();
-    if (n.camera === "West Hall" && n.foxy.stage === 4) this.foxyRun();
+    if (n.camera === "West Hall" && n.foxy.stage === 4) { this.foxyRun(); if (Mp.isClient()) Mp.toHost("foxyRun"); }
     if (n.camera === "W. Hall Corner" && n.goldenLaugh) {
       n.goldenLaugh = false;
       this.sp.corner.play("west hall corner", "Laugh_Giggle_Girl_1");
@@ -1244,6 +1315,7 @@ class Game {
     for (const k of this.keys) {
       if (k === "space" && !n.powerOut && (n.monitorFrame === 0)) this.flipMonitor();
     }
+    if (Mp.active) this.mpPublish();         // tell the others about my camera, monitor and lights
   }
 
   // The office picture: lights, who is at the window, and the flicker
@@ -1251,8 +1323,9 @@ class Game {
     const n = this.n;
     if (n.powerOut) return;
     const flick = () => (this.tick % 5 === 4 ? "normal2" : "normal");        // the room light flickers
-    if (n.leftLight) n.officePic = n.hallFlicker > 1 ? (n.bonnie.at === "Ready to Attack" ? "left light bonnie" : "left light on") : flick();
-    else if (n.rightLight) n.officePic = n.hallFlicker > 1 ? (n.chica.at === "Ready to Attack" ? "right light chica" : "right light on") : flick();
+    const lL = n.leftLight || Mp.flashing("left"), lR = n.rightLight || Mp.flashing("right");   // my light OR another player's
+    if (lL) n.officePic = n.hallFlicker > 1 ? (n.bonnie.at === "Ready to Attack" ? "left light bonnie" : "left light on") : flick();
+    else if (lR) n.officePic = n.hallFlicker > 1 ? (n.chica.at === "Ready to Attack" ? "right light chica" : "right light on") : flick();
     else n.officePic = flick();
   }
 
@@ -1261,8 +1334,8 @@ class Game {
     const n = this.n;
     if (n.bonnie.at !== "Ready to Attack") n.scareLeft = true;
     if (n.chica.at !== "Ready to Attack") n.scareRight = true;
-    if (n.leftLight && n.bonnie.at === "Ready to Attack" && n.scareLeft) { n.scareLeft = false; this.sp.nose.play("nose", "windowscare"); }
-    else if (n.rightLight && n.chica.at === "Ready to Attack" && n.scareRight) { n.scareRight = false; this.sp.nose.play("nose", "windowscare"); }
+    if ((n.leftLight || Mp.flashing("left")) && n.bonnie.at === "Ready to Attack" && n.scareLeft) { n.scareLeft = false; this.sp.nose.play("nose", "windowscare"); }
+    else if ((n.rightLight || Mp.flashing("right")) && n.chica.at === "Ready to Attack" && n.scareRight) { n.scareRight = false; this.sp.nose.play("nose", "windowscare"); }
   }
 
   // The bar at the bottom: move the mouse over it to flip the monitor
@@ -1320,6 +1393,7 @@ class Game {
       else if (someoneIn) this.sp.nose.play("nose", "error");
       else { n[door] = true; this.sp.doors.play("Door L", "SFXBible_12478"); }
     }
+    if (Mp.active && y < 198) Mp.event("door", { side, on: n[door] });     // doors are shared by everybody
   }
 
   /* --------------------------------------------------------------
@@ -1378,9 +1452,11 @@ class Game {
   /* --------------------------------------------------------------
      JUMPSCARES
      -------------------------------------------------------------- */
-  jumpscare(who) {
+  jumpscare(who, remote) {
     const n = this.n;
-    if (this.panSave(who)) return;              // the frying pan (shop item): BONK, you live
+    if (Mp.active && n.jumpscare) return;                  // (a second scare from another player)
+    if (Mp.active && !remote) Mp.event("scare", who);      // one caught = all caught
+    if (!Mp.active && this.panSave(who)) return;           // the frying pan (shop item): BONK, you live (not in multiplayer)
     // the night stops: nobody moves, the clock stops
     this.scripts.stop("night", "bonnie", "chica", "foxy", "freddy", "halluc", "breath", "golden", "powerout", "jingle", "dance", "phone", "ring");
     n.hallucination = null;
@@ -1416,6 +1492,7 @@ class Game {
     this.scripts.run("gameover", function* () {
       // the VHS STOP screen and the survival guide (vhs.js, guide.js)
       yield* this.playGuide(this.killer, this.killedByPowerOut);
+      if (Mp.active) return this.showTitle();                 // multiplayer: the lobby is waiting
       const card = this.overlay("Backdrop", js ? "mike stuffed" : "NoJS" + this.killer, { fade: 0 });
       // a tiny chance of something worse while you look at it
       this.scripts.run("gameover", function* () {
@@ -1499,6 +1576,7 @@ class Game {
 
   nightWon() {
     const L = this.level;
+    if (Mp.active) return this.showTitle();              // multiplayer: no solo progress, back to the lobby
     // achievements for surviving
     if (L <= 6) this.unlock("night" + L);
     if (this.n && this.n.power >= 300) this.unlock("frugal");
@@ -1702,6 +1780,10 @@ class Game {
       draw(ctx, pic("map", n.mapBlink ? "dot big" : "dot small"), 390, 240, { size: 40 });
       const blink = Math.floor(this.tick / 15) % 2 === 0;
       for (const cam of CAMERAS) draw(ctx, pic(cam.button, cam.room === room && blink ? "Active" : "Inactive"), cam.x, cam.y, { size: 40 });
+      if (Mp.active) {
+        // little guys on the camera buttons for the other players who are watching them
+        for (const cam of CAMERAS) Mp.drawViewerIcons(ctx, cam.x - 8, cam.y - 20, cam.room);
+      }
       this.drawItemsOnMap(ctx);                  // bear trap + x-ray glasses (shop items)
       if (n.redDot) draw(ctx, pic("red dot", "blinking"), 35, 85, { size: 40 });
       // which camera this is, next to the red recording dot ("CAM 1A  Show Stage")
@@ -1712,6 +1794,7 @@ class Game {
       ctx.fillStyle = "#fff";
       ctx.shadowColor = "#000"; ctx.shadowBlur = 2;
       ctx.fillText(ACH_WORD("CAM") + " " + cam.button.replace("CAM", "") + "   " + ACH_WORD(room), 48, 86);
+      if (Mp.active && Mp.viewers(room).length) { ctx.fillStyle = "#7bed9f"; ctx.fillText("+ " + Mp.viewers(room).join(", "), 48, 98); }
       ctx.restore();
     }
     // monitor flipping up or down
