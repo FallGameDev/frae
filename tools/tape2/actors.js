@@ -73,9 +73,12 @@ const MODEL_POSES = {
   brokenlunge: { "UpperArm.L": [-10, 0, -75], "UpperArm.R": [-30, 0, 85], "Chest": [-18, 6, 0], "Head": [-10, 12, 14],
                  "Ear.L": [0, -55, 0], "Ear.R": [0, 70, 30], "Leg.L": [20, 20, 0] },
 };
-const ACTOR_RENDER_H = 760;            // how tall (in pixels) each 3D character picture is made
-const ACTOR_ANIM_H = 440;              // ...and each frame of an animation (smaller: there are many)
-const ACTOR_ANIM_FPS = 12, ACTOR_ANIM_MAX = 10;   // at most 10 frames per loop (memory)
+// LIGHT MODE for weak PCs (tools/lowend.js): smaller pictures, fewer frames, no 3D at all in "minimal"
+const LOW_MODE = typeof LowEnd !== "undefined" && LowEnd.on;
+const LOW_NO_3D = typeof LowEnd !== "undefined" && LowEnd.skip3D;
+const ACTOR_RENDER_H = LOW_MODE ? 460 : 760;            // how tall (in pixels) each 3D character picture is made
+const ACTOR_ANIM_H = LOW_MODE ? 260 : 440;              // ...and each frame of an animation (smaller: there are many)
+const ACTOR_ANIM_FPS = 12, ACTOR_ANIM_MAX = LOW_MODE ? 4 : 10;   // at most 10 frames per loop (memory), 4 in light mode
 const SCARE_W = 640, SCARE_H = 480;
 // Jiggle bones (any bone named Bust / Jiggle / Breast): spring physics in the game instead of keyframes.
 //   stiff: spring strength, damp: how fast it settles, reach: how far the tip may lag (x its length),
@@ -239,6 +242,7 @@ const Actors = {
   },
   // every picture (for the warm-up while loading)
   allPictures() {
+    if (LOW_MODE) return [];        // light mode: no warm-up (it sent every picture to the graphics card at once); things are made when first used
     const out = [];
     for (const s of this.sprites.values()) for (const f of s.frames || [s]) out.push(f.img, f.black);
     if (this.figure) for (const s of Object.values(this.figure.poses)) out.push(s.img, s.black);
@@ -270,6 +274,7 @@ const Actors = {
     // measure every 2D drawing now, while loading (measuring during the night made the game stutter)
     for (const role of Object.keys(ACTOR_FILES)) this.flat(role);
     await this.loadPlushArt();
+    if (LOW_NO_3D) { console.info("Minimal mode: using the 2D drawings (no 3D models)"); return; }   // weakest PCs: no three.js, no models
     const found = {};
     await Promise.all(Object.entries(ACTOR_FILES).map(async ([role, list]) => {
       // 1. a mod's 3D model
@@ -329,11 +334,11 @@ const Actors = {
         if (role !== "shadow") {
           if (faces[2]) three.setFace(model, faces[2]);
           // lying down in the vents, walking down the hall (small pictures: they are drawn small)
-          if (model.crawlClip) this.sprites.set(role + "/vent", three.renderAnimation(model, 0, poses[0], { clip: model.crawlClip, frames: 8, H: 300, view: "low", wholeHead: true }));
-          if (model.walkClip) this.sprites.set(role + "/hall", three.renderAnimation(model, 4, poses[0], { clip: model.walkClip, frames: 8, H: 320 }));
+          if (model.crawlClip) this.sprites.set(role + "/vent", three.renderAnimation(model, 0, poses[0], { clip: model.crawlClip, frames: LOW_MODE ? 4 : 8, H: LOW_MODE ? 200 : 300, view: "low", wholeHead: true }));
+          if (model.walkClip) this.sprites.set(role + "/hall", three.renderAnimation(model, 4, poses[0], { clip: model.walkClip, frames: LOW_MODE ? 4 : 8, H: LOW_MODE ? 210 : 320 }));
           // the title screen close-up: one big sharp picture
           if (TITLE_FACES.some(f => f.role === role)) {
-            const big = makeSprite(three.renderBig(model, poses[0], 1100), 0.36);
+            const big = makeSprite(three.renderBig(model, poses[0], LOW_MODE ? 700 : 1100), 0.36);
             const [x0, y0, x1, y1] = big.body;            // the head and ears: the top of the close-up
             big.head = [x0, y0, x1, y0 + (y1 - y0) * 0.72];
             this.sprites.set(role + "/title", big);
