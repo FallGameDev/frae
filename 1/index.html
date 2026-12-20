@@ -293,6 +293,606 @@
 /* =====================================================================
    THE GAME (tools/game/*.js)
    ===================================================================== */
+/* ============================================================================
+   lowend.js  (shared by Tape 1 and Tape 2)
+   Injected FIRST into each game page by tools/install_mp.py, so it can watch the whole load.
+
+   Why the games crash on weak PCs: decoded pictures take about 330 MB (Tape 1) and
+   130 MB (Tape 2), Tape 2 also renders 3D models and hundreds of animation frames
+   while loading, and every picture is drawn once at load so the graphics card gets
+   them all at the same time. A PC with 4 GB of RAM runs out of memory and the tab dies.
+
+   LIGHT MODE has two levels:
+     level 1 = LIGHT   smaller 3D pictures, fewer animation frames, no warm-up,
+                       pictures decoded when first used, half size black copies,
+                       30 frames per second, 4 loading workers instead of 8
+     level 2 = MINIMAL everything in light mode + no 3D models and no three.js at all
+                       (the 2D drawings are used), the lightest the game can be
+
+   How it turns on (auto):
+     - the player sets it:   add  ?lite=1  (light)  ?lite=2  (minimal)  ?lite=0  (off)  to the address
+                             (it is remembered; ?lite=auto goes back to automatic)
+     - weak hardware:        4 GB of RAM or less (Chrome / Edge), or 2 CPU cores or fewer  -> light
+     - CRASH RECOVERY:       if the last load died (the tab crashed), the next load is light,
+                             and if it dies again, minimal
+     - memory watchdog:      if memory use gets above 80 percent, caches are freed and the
+                             next load is one level lighter
+   ========================================================================== */
+
+const LowEnd = (() => {
+  const KEY = "frae-lowend";        // "auto" | "1" | "2" | "0"   (the player's choice)
+  const AUTO = "frae-lowend-auto";  // "1" | "2"  (what the game decided by itself)
+  const BOOT = "frae-booting";      // set while the page is alive
+  const L = localStorage;
+
+  // ?lite=...  in the address is the easy way to change it (no settings screen needed)
+  try {
+    const q = new URLSearchParams(location.search).get("lite");
+    if (q !== null && ["0", "1", "2", "auto"].includes(q)) { L.setItem(KEY, q); if (q === "auto" || q === "0") L.removeItem(AUTO); }
+  } catch (e) {}
+  const choice = () => L.getItem(KEY) || "auto";
+
+  // ---- crash recovery ------------------------------------------------------
+  // "beforeunload" does not fire when a tab crashes, so if the flag is still there
+  // on the next start, the last run died. One level lighter every time.
+  const crashed = L.getItem(BOOT) === "1";
+  if (crashed && choice() === "auto") L.setItem(AUTO, L.getItem(AUTO) === "1" || L.getItem(AUTO) === "2" ? "2" : "1");
+  L.setItem(BOOT, "1");
+  addEventListener("beforeunload", () => L.removeItem(BOOT));
+  addEventListener("pagehide", () => L.removeItem(BOOT));
+
+  const weakHardware = () =>
+    (navigator.deviceMemory && navigator.deviceMemory <= 4) ||
+    (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2);
+
+  // 0 = full, 1 = light, 2 = minimal (worked out once, so it cannot change in the middle of a load)
+  const level = (() => {
+    const c = choice();
+    if (c === "0") return 0;
+    if (c === "1" || c === "2") return Number(c);
+    const a = Number(L.getItem(AUTO) || 0);
+    return Math.max(a, weakHardware() ? 1 : 0);
+  })();
+
+  const pressure = [];              // callbacks that free memory
+  let lastDraw = 0;
+
+  const api = {
+    crashed, level,
+    get on() { return level > 0; },                       // the one flag the game code checks
+    get skip3D() { return level >= 2; },                  // no three.js, no models: the 2D drawings
+    get lazyDecode() { return level > 0; },               // decode pictures when first drawn
+    get skipWarmup() { return level > 0; },               // do not draw every picture at load
+    get maxFps() { return level > 0 ? 30 : 60; },
+    get canvasWidth() { return level > 0 ? 640 : 960; },  // for the page shell: cap for the canvas (device pixels)
+
+    // Scale a pixel size: LowEnd.px(520) -> 520 normally, about 300 in light mode.
+    px(n, low = 0.58) { return level > 0 ? Math.max(8, Math.round(n * low)) : n; },
+    // Fewer animation frames: LowEnd.frames(30) -> 30 normally, about 8 in light mode.
+    frames(n, low = 0.27) { return level > 0 ? Math.max(2, Math.round(n * low)) : n; },
+
+    // The game registers what to free: LowEnd.onPressure(() => { cache.clear(); })
+    onPressure(fn) { pressure.push(fn); },
+    free() { pressure.forEach((f) => { try { f(); } catch (e) {} }); },
+  };
+
+  // ---- memory watchdog ---------------------------------------------------
+  // performance.memory exists in Chromium browsers (Chrome, Edge, Opera).
+  setInterval(() => {
+    const m = performance.memory; if (!m) return;
+    if (m.usedJSHeapSize > m.jsHeapSizeLimit * 0.8) {
+      api.free();
+      if (choice() === "auto") L.setItem(AUTO, String(Math.min(2, Math.max(level, Number(L.getItem(AUTO) || 0)) + 1)));
+      toast("Low memory: freed some space. The next start will use a lighter mode.");
+    }
+  }, 4000);
+
+  // ---- automatic frame cap -------------------------------------------------
+  // Wraps requestAnimationFrame so the whole game draws at most 30 times a second
+  // in light mode. No game code has to change. Game logic (30 Hz) is not affected.
+  const realRaf = window.requestAnimationFrame.bind(window);
+  const capped = (cb) => realRaf((t) => {
+    if (level > 0 && t - lastDraw < 1000 / 30 - 2) return capped(cb);   // too soon: wait for the next screen refresh
+    lastDraw = t; cb(t);
+  });
+  window.requestAnimationFrame = capped;
+
+  // ---- a small note ------------------------------------------------------------
+  function toast(text) {
+    if (toast.busy) return; toast.busy = true;
+    const d = document.createElement("div");
+    d.textContent = text;
+    d.style.cssText = "position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:99;background:#ffd23f;color:#0a0618;" +
+      "font:800 13px system-ui;border:4px solid #0a0618;border-radius:14px;box-shadow:0 5px 0 #0a0618;padding:8px 14px;max-width:86vw;text-align:center";
+    (document.body || document.documentElement).appendChild(d);
+    setTimeout(() => { d.remove(); toast.busy = false; }, 6000);
+  }
+  if (crashed) addEventListener("DOMContentLoaded", () =>
+    toast("The game closed last time, so LIGHT MODE is on now. Add ?lite=0 to the address to turn it off."));
+
+  return api;
+})();
+
+
+/* ============================================================================
+   multiplayer.js  (shared by Tape 1 and Tape 2)           version 2
+   Injected FIRST into each game page by tools/install_mp.py.
+
+   What it does
+   - Needs a signed in account (same Supabase project as Cloud).
+   - Lobby: create a 5 letter code or join one. Up to 4 players. The host picks the night.
+   - Realtime sync over Supabase Realtime (plain WebSocket, no library).
+   - Text chat + voice chat (WebRTC, peer to peer, signalled over the same channel).
+   - Shared office: every player's flashlight / lights show for everybody,
+     camera viewers get a little guy icon, mask wearers are announced.
+   - The HOST runs the AI. Everybody else receives its positions (snapshots)
+     and sends events (like "I ran out of air") to the host.
+
+   The two game.js files call this module (Mp.*). Nothing else needs editing.
+   ========================================================================== */
+
+const Mp = (() => {
+  // ---------- settings ----------
+  const MAX_PLAYERS = 4;
+  const BEAT_MS = 2500;        // "I am here" message every 2.5 s
+  const DROP_MS = 9000;        // forget a player after 9 s of silence
+  const SNAP_MS = 200;         // host sends the game state 5 times a second
+  const FLASH_MS = 1500;       // a remote flash stays lit 1.5 s unless it is refreshed
+  const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
+
+  // ---------- state ----------
+  const S = {
+    tape: 1, code: null, me: null, createdBy: null, topic: null,
+    ws: null, ref: 0, hb: 0, beatAt: 0, snapAt: 0, flashAt: 0, token: null, closing: false,
+    peers: new Map(),     // id -> {id, name, seen, cam, mask, mon, night, flash:{kind: timestamp}}
+    cfg: { start: null, getGame: null, getStartExtra: null, syncPaths: [], maxNight: 6, onSnap: null, onEvent: null, onFlashStart: null },
+    my: { cam: null, mask: false, mon: false, night: false },   // what I last told the others
+    myFlash: {},
+    night: 1,             // the night the host picked in the lobby
+    voice: { on: false, stream: null, muted: false, conns: new Map(), audios: new Map() },
+    inited: false,
+  };
+
+  // ---------- tiny helpers ----------
+  const $ = (id) => document.getElementById(id);
+  const now = () => performance.now();
+  const rnd = (n) => Array.from({ length: n }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ"[Math.random() * 24 | 0]).join("");
+  const cfgUrl = () => (typeof CLOUD_CONFIG !== "undefined" ? CLOUD_CONFIG : { url: "", key: "" });
+  const getPath = (o, p) => p.split(".").reduce((a, k) => (a == null ? a : a[k]), o);
+  const setPath = (o, p, v) => { const ks = p.split("."); const last = ks.pop(); let c = o; for (const k of ks) { if (c[k] == null) c[k] = {}; c = c[k]; } c[last] = v; };
+  const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  // ---------- account ----------
+  // The signed in player, from Cloud (tools/global.js).
+  async function account() {
+    try {
+      if (!(window.Cloud || typeof Cloud !== "undefined") || !Cloud.signedIn()) return null;      // Cloud is the account system in global.js
+      const token = await Cloud.token();                                                         // a fresh access token
+      const name = (Cloud.profile && Cloud.profile.username) || "player";
+      return { id: Cloud.uid(), name: String(name).slice(0, 16), token };
+    } catch (e) { return null; }
+  }
+
+  async function rest(path, opts = {}) {
+    const c = cfgUrl();
+    const r = await fetch(c.url + "/rest/v1/" + path, {
+      ...opts,
+      headers: { apikey: c.key, Authorization: "Bearer " + S.token, "Content-Type": "application/json", Prefer: "return=representation", ...(opts.headers || {}) },
+    });
+    if (!r.ok) throw new Error(await r.text());
+    return r.status === 204 ? null : r.json();
+  }
+
+  // ---------- realtime socket (Supabase Realtime, Phoenix protocol v1) ----------
+  function wsSend(topic, event, payload) {
+    if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ topic, event, payload, ref: String(++S.ref) }));
+  }
+  function connect() {
+    const c = cfgUrl();
+    S.topic = "realtime:frae-lobby-" + S.code;
+    S.ws = new WebSocket(c.url.replace(/^http/, "ws") + "/realtime/v1/websocket?apikey=" + c.key + "&vsn=1.0.0");
+    S.ws.onopen = () => {
+      wsSend(S.topic, "phx_join", { config: { broadcast: { self: false, ack: false }, presence: { key: "" }, postgres_changes: [], private: false }, access_token: S.token });
+      clearInterval(S.hb);
+      S.hb = setInterval(() => wsSend("phoenix", "heartbeat", {}), 25000);
+      send("hello", {});
+    };
+    S.ws.onmessage = (e) => {
+      let m; try { m = JSON.parse(e.data); } catch (x) { return; }
+      if (m.event === "broadcast" && m.payload) onMsg(m.payload.event, m.payload.payload || {});
+    };
+    S.ws.onclose = () => { clearInterval(S.hb); if (!S.closing && S.code) setTimeout(connect, 1500); };   // auto reconnect
+  }
+  // Send one message to everybody in the lobby.
+  function send(type, data = {}) {
+    if (!S.topic || !S.me) return;
+    wsSend(S.topic, "broadcast", { type: "broadcast", event: type, payload: { ...data, from: S.me.id, name: S.me.name } });
+  }
+
+  // ---------- roster ----------
+  function touch(id, name) {
+    let p = S.peers.get(id);
+    if (!p) {
+      if (S.peers.size >= MAX_PLAYERS - 1) return null;       // lobby full
+      p = { id, name, seen: now(), cam: null, mask: false, mon: false, night: false, flash: {} };
+      S.peers.set(id, p);
+      chatLine("", name + " joined");
+      if (S.voice.on) startCall(id);
+      refreshRoom();
+    }
+    p.seen = now(); p.name = name || p.name;
+    return p;
+  }
+  function dropOld() {
+    for (const [id, p] of S.peers) if (now() - p.seen > DROP_MS) { S.peers.delete(id); endCall(id); chatLine("", p.name + " left"); refreshRoom(); }
+  }
+  // Host = the lobby creator while they are here, otherwise the smallest id.
+  function hostId() {
+    const ids = [S.me.id, ...S.peers.keys()];
+    return ids.includes(S.createdBy) ? S.createdBy : ids.sort()[0];
+  }
+  const isHost = () => !!S.me && hostId() === S.me.id;
+
+  // ---------- incoming messages ----------
+  function onMsg(type, d) {
+    if (!S.me || d.from === S.me.id) return;
+    const p = touch(d.from, d.name);
+    if (!p) return;
+    switch (type) {
+      case "hello": send("beat", { night: S.night }); send("st", { ...S.my }); break;   // answer so the new player sees us
+      case "beat": if (d.night && d.from === hostId() && S.night !== d.night) { S.night = d.night; refreshRoom(); } break;
+      case "chat": chatLine(d.name, String(d.text || "").slice(0, 200)); break;
+      case "st": p.cam = d.cam; p.mask = !!d.mask; p.mon = !!d.mon; p.night = !!d.night; break;   // camera, mask, monitor
+      case "flash": {
+        const was = p.flash[d.kind] && now() - p.flash[d.kind] < FLASH_MS;
+        p.flash[d.kind] = d.on ? now() : 0;
+        if (d.on && !was && S.cfg.onFlashStart) S.cfg.onFlashStart(d.kind, d.name);   // a NEW flash (the host uses it for Endo)
+        break;
+      }
+      case "night": S.night = d.night; refreshRoom(); break;                   // host changed the night
+      case "snap": if (!isHost()) applySnap(d.s); break;                        // game state from the host
+      case "start": hideRoom(); S.night = d.level; if (S.cfg.start) S.cfg.start(d.level, d.seed, d.extra || {}); break;
+      case "ev":                                                              // a game event: {name, arg, to?}
+        if (d.to && d.to !== S.me.id) break;
+        if (S.cfg.onEvent) S.cfg.onEvent(d.name, d.arg, d.from);
+        break;
+      case "rtc": onRtc(d); break;
+    }
+  }
+
+  // ---------- public API ----------
+  const api = {
+    get active() { return !!S.code; },
+    isHost, isClient: () => !!S.code && !isHost(),     // clients must NOT run the AI
+    playerCount: () => 1 + S.peers.size,
+
+    // What I am doing (the game calls this every update, it only sends when something changed)
+    // cam = camera id or null, mask / mon = booleans, night = true while in a night
+    setState(st) {
+      if (!S.code) return;
+      const nx = { cam: st.cam == null ? null : st.cam, mask: !!st.mask, mon: !!st.mon, night: !!st.night };
+      const m = S.my;
+      if (m.cam === nx.cam && m.mask === nx.mask && m.mon === nx.mon && m.night === nx.night) return;
+      S.my = nx; send("st", nx);
+    },
+    reset() { api.setState({}); for (const k in S.myFlash) if (S.myFlash[k]) api.setFlash(k, false); },
+
+    // Who else is looking at camera `id`
+    viewers(id) { return [...S.peers.values()].filter((p) => p.night && p.cam === id).map((p) => p.name); },
+    anyCams() { return [...S.peers.values()].some((p) => p.night && p.cam != null); },
+    camCount() { return [...S.peers.values()].filter((p) => p.night && p.cam != null).length; },   // how many OTHER players watch a camera
+    anyMonitor() { return [...S.peers.values()].some((p) => p.night && p.mon); },
+    anyMask() { return [...S.peers.values()].some((p) => p.night && p.mask); },
+    // true when EVERY other player in the night has the mask on (solo: true)
+    allMasked() { return [...S.peers.values()].filter((p) => p.night).every((p) => p.mask); },
+    maskedNames() { return [...S.peers.values()].filter((p) => p.night && p.mask).map((p) => p.name); },
+
+    // Flash: kind = "hall" | "ventL" | "ventR" | "cam<number>" | anything. Call every update with true/false.
+    setFlash(kind, on) {
+      if (!S.code || !!S.myFlash[kind] === !!on) return;
+      S.myFlash[kind] = !!on; send("flash", { kind, on: !!on });
+    },
+    // True if ANY other player is flashing that spot right now
+    flashing(kind) { if (!S.code) return false; const t = now(); return [...S.peers.values()].some((p) => p.flash[kind] && t - p.flash[kind] < FLASH_MS); },
+
+    // Game events. event() goes to everybody, toHost() only to the host.
+    event(name, arg) { send("ev", { name, arg }); },
+    toHost(name, arg) { send("ev", { name, arg, to: hostId() }); },
+
+    // Draw the little guys of the OTHER players next to a camera button. (x, y) = top left.
+    drawViewerIcons(ctx, x, y, camId, size = 7) {
+      const n = api.viewers(camId).length; if (!n) return;
+      ctx.save();
+      for (let i = 0; i < n; i++) {
+        const gx = x + i * (size + 2), gy = y;
+        ctx.fillStyle = "#0a0618"; ctx.fillRect(gx - 1, gy - 1, size + 2, size + 2);                 // thick dark outline
+        ctx.fillStyle = ["#ffd23f", "#4cc9f0", "#ff6b9d", "#7bed9f"][i % 4];
+        ctx.beginPath(); ctx.arc(gx + size / 2, gy + size * 0.32, size * 0.28, 0, 7); ctx.fill();    // head
+        ctx.fillRect(gx + size * 0.2, gy + size * 0.58, size * 0.6, size * 0.4);                     // body
+      }
+      ctx.restore();
+    },
+    // "NAME HAS THE MASK ON" bar at the top of the screen
+    drawBanner(ctx, w) {
+      const names = api.maskedNames(); if (!names.length) return;
+      const t = names.join(", ") + (names.length > 1 ? " HAVE THE MASK ON" : " HAS THE MASK ON");
+      ctx.save(); ctx.font = "bold 11px sans-serif"; ctx.textAlign = "center";
+      const bw = ctx.measureText(t).width + 16;
+      ctx.fillStyle = "#0a0618"; ctx.fillRect(w / 2 - bw / 2 - 2, 4, bw + 4, 22);
+      ctx.fillStyle = "#ff6b9d"; ctx.fillRect(w / 2 - bw / 2, 6, bw, 18);
+      ctx.fillStyle = "#fff"; ctx.fillText(t, w / 2, 19); ctx.restore();
+    },
+
+    // Call once per game update (30 per second): heartbeats, host snapshots, flash refresh.
+    tick() {
+      if (!S.code || !S.me) return;
+      const t = now();
+      if (t - S.beatAt > BEAT_MS) { S.beatAt = t; send("beat", { night: S.night }); dropOld(); }
+      if (isHost() && t - S.snapAt > SNAP_MS) { S.snapAt = t; const s = takeSnap(); if (s) send("snap", { s }); }
+      if (t - S.flashAt > 500) { S.flashAt = t; for (const k in S.myFlash) if (S.myFlash[k]) send("flash", { kind: k, on: true }); }
+    },
+
+    // Set up once per tape (the Game constructor calls it).
+    init(o) {
+      Object.assign(S.cfg, o); S.tape = o.tape;
+      if (S.inited) return; S.inited = true;
+      // no pausing in multiplayer: the others keep playing
+      try { const orig = Pause.allowed.bind(Pause); Pause.allowed = (s) => (api.active ? false : orig(s)); } catch (e) {}
+    },
+    openLobby, showRoom, leave,
+  };
+
+  // Snapshot of the whitelisted game fields (the host sends, clients apply).
+  function takeSnap() {
+    const g = S.cfg.getGame && S.cfg.getGame();
+    if (!g || !g.n || g.screen !== "night") return null;
+    const s = {};
+    for (const p of S.cfg.syncPaths) { const v = getPath(g.n, p); if (v !== undefined && typeof v !== "function") s[p] = v; }
+    return s;
+  }
+  function applySnap(s) {
+    const g = S.cfg.getGame && S.cfg.getGame();
+    if (!g || !g.n || g.screen !== "night" || !s) return;
+    const old = {};
+    for (const p in s) { old[p] = clone(getPath(g.n, p)); setPath(g.n, p, s[p]); }
+    if (S.cfg.onSnap) S.cfg.onSnap(old);                  // the game can compare old and new (camera glitches, footsteps)
+  }
+
+  // ---------- lobby (database + UI) ----------
+  async function openLobby() {
+    const me = await account();
+    if (!me) { alert("Multiplayer needs an account. Sign in from the main menu (Settings > Account) first."); return; }
+    S.me = { id: me.id, name: me.name }; S.token = me.token;
+    buildUi(); $("mpMsg").textContent = "";
+    if (S.code) return showRoom();
+    $("mpLobby").style.display = "flex"; $("mpRoom").style.display = "none";
+  }
+  async function create() {
+    try {
+      const code = rnd(5);
+      await rest("lobbies", { method: "POST", body: JSON.stringify({ code, host_id: S.me.id, tape: S.tape }) });
+      S.createdBy = S.me.id; enter(code);
+    } catch (e) { msg("Could not make a lobby: " + e.message); }
+  }
+  async function join() {
+    const code = $("mpCode").value.trim().toUpperCase();
+    if (code.length !== 5) return msg("Codes have 5 letters.");
+    try {
+      const rows = await rest("lobbies?code=eq." + code + "&select=host_id,tape");
+      if (!rows.length) return msg("No lobby with that code.");
+      if (rows[0].tape !== S.tape) return msg("That lobby is for Tape " + rows[0].tape + ".");
+      S.createdBy = rows[0].host_id; enter(code);
+    } catch (e) { msg("Could not join: " + e.message); }
+  }
+  function enter(code) {
+    S.code = code; S.closing = false; S.peers.clear(); S.night = 1; connect();
+    $("mpLobby").style.display = "none"; showRoom(); $("mpChatBtn").style.display = "block";
+    chatLine("", "Lobby " + code + ". Share the code with friends!");
+  }
+  // Show the lobby again (the game calls this when a night ends)
+  function showRoom() {
+    if (!S.code || !$("mpRoom")) return;
+    $("mpRoom").style.display = "flex"; refreshRoom();
+  }
+  async function leave() {
+    S.closing = true; stopVoice(); if (S.ws) S.ws.close();
+    if (S.code && S.createdBy === S.me.id) { try { await rest("lobbies?code=eq." + S.code, { method: "DELETE" }); } catch (e) {} }
+    S.code = null; S.topic = null; S.peers.clear(); S.myFlash = {}; S.my = { cam: null, mask: false, mon: false, night: false };
+    ["mpLobby", "mpRoom", "mpChatPanel", "mpChatBtn"].forEach((i) => $(i) && ($(i).style.display = "none"));
+  }
+  const hideRoom = () => { if ($("mpRoom")) $("mpRoom").style.display = "none"; };
+  const msg = (t) => { $("mpMsg").textContent = t; };
+
+  function refreshRoom() {
+    if (!$("mpPlayers") || !S.me) return;
+    $("mpCodeShow").textContent = S.code || "";
+    $("mpPlayers").innerHTML = [S.me, ...S.peers.values()]
+      .map((p) => `<div class="mpP">${p.id === hostId() ? "👑 " : ""}${esc(p.name)}${p.id === S.me.id ? " (you)" : ""}</div>`).join("");
+    const host = isHost();
+    $("mpStart").style.display = host ? "block" : "none";
+    $("mpNightRow").style.display = host ? "flex" : "none";
+    $("mpWait").style.display = host ? "none" : "block";
+    $("mpNightNum").textContent = S.night;
+    $("mpWait").textContent = "Waiting for the host to start night " + S.night + "...";
+  }
+
+  // ---------- text chat ----------
+  function chatLine(who, text) {
+    const log = $("mpLog"); if (!log) return;
+    const d = document.createElement("div");
+    d.className = "mpLine";
+    d.innerHTML = who ? `<b>${esc(who)}:</b> ${esc(text)}` : `<i>${esc(text)}</i>`;
+    log.appendChild(d); while (log.children.length > 50) log.removeChild(log.firstChild);
+    log.scrollTop = log.scrollHeight;
+    // a copy that fades away by itself, so chat is readable during the night without opening the panel
+    const f = $("mpFloat"); if (!f) return;
+    const c = d.cloneNode(true); f.appendChild(c); setTimeout(() => c.remove(), 7000);
+    while (f.children.length > 4) f.removeChild(f.firstChild);
+  }
+  function sendChat() {
+    const i = $("mpInput"); const t = i.value.trim(); if (!t) return;
+    i.value = ""; chatLine(S.me.name, t); send("chat", { text: t });
+  }
+
+  // ---------- voice chat (WebRTC mesh, up to 4 people) ----------
+  async function toggleVoice() {
+    if (S.voice.on) { stopVoice(); return; }
+    try {
+      S.voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (e) { chatLine("", "Microphone blocked. Allow it in the browser to talk."); return; }
+    S.voice.on = true; S.voice.muted = false; voiceBtn();
+    for (const id of S.peers.keys()) startCall(id);
+    send("rtc", { kind: "ready" });                   // tell the others we can talk
+  }
+  function stopVoice() {
+    S.voice.on = false;
+    if (S.voice.stream) S.voice.stream.getTracks().forEach((t) => t.stop());
+    S.voice.stream = null;
+    for (const id of [...S.voice.conns.keys()]) endCall(id);
+    voiceBtn();
+  }
+  function voiceBtn() {
+    const t = S.voice.on ? (S.voice.muted ? "🔇 MUTED" : "🎙 MIC ON") : "🎙 JOIN VOICE";
+    if ($("mpMic")) $("mpMic").textContent = t;
+    if ($("mpMic2")) $("mpMic2").textContent = S.voice.on && S.voice.muted ? "🔇" : "🎙";
+  }
+  function toggleMute() {
+    if (!S.voice.on) return toggleVoice();
+    S.voice.muted = !S.voice.muted;
+    S.voice.stream.getAudioTracks().forEach((t) => (t.enabled = !S.voice.muted)); voiceBtn();
+  }
+  function makeConn(id) {
+    let c = S.voice.conns.get(id); if (c) return c;
+    c = new RTCPeerConnection({ iceServers: ICE });
+    c.queue = [];
+    S.voice.stream.getTracks().forEach((t) => c.addTrack(t, S.voice.stream));
+    c.onicecandidate = (e) => e.candidate && send("rtc", { kind: "ice", to: id, c: e.candidate });
+    c.ontrack = (e) => {
+      let a = S.voice.audios.get(id);
+      if (!a) { a = new Audio(); a.autoplay = true; S.voice.audios.set(id, a); }
+      a.srcObject = e.streams[0]; a.play().catch(() => {});
+    };
+    S.voice.conns.set(id, c); return c;
+  }
+  // The player with the smaller id makes the offer, so both sides never offer at once.
+  async function startCall(id) {
+    if (!S.voice.on || S.me.id > id) return;
+    const c = makeConn(id); const o = await c.createOffer();
+    await c.setLocalDescription(o); send("rtc", { kind: "offer", to: id, sdp: c.localDescription });
+  }
+  function endCall(id) {
+    const c = S.voice.conns.get(id); if (c) c.close(); S.voice.conns.delete(id);
+    const a = S.voice.audios.get(id); if (a) { a.srcObject = null; S.voice.audios.delete(id); }
+  }
+  async function onRtc(d) {
+    if (d.kind === "ready") { if (S.voice.on) startCall(d.from); return; }
+    if (!S.voice.on || d.to !== S.me.id) return;
+    const c = makeConn(d.from);
+    try {
+      if (d.kind === "offer") {
+        await c.setRemoteDescription(d.sdp);
+        for (const q of c.queue) await c.addIceCandidate(q); c.queue = [];
+        const a = await c.createAnswer(); await c.setLocalDescription(a);
+        send("rtc", { kind: "answer", to: d.from, sdp: c.localDescription });
+      } else if (d.kind === "answer") {
+        await c.setRemoteDescription(d.sdp);
+        for (const q of c.queue) await c.addIceCandidate(q); c.queue = [];
+      } else if (d.kind === "ice") {
+        if (c.remoteDescription) await c.addIceCandidate(d.c); else c.queue.push(d.c);
+      }
+    } catch (e) { /* a bad candidate should never crash the game */ }
+  }
+
+  // ---------- keyboard: typing in our boxes must never move the game ----------
+  // This listener is added before the game's own (this file loads first), in the capture phase.
+  for (const ev of ["keydown", "keyup", "keypress"]) {
+    window.addEventListener(ev, (e) => {
+      const id = e.target && e.target.id;
+      if (id !== "mpInput" && id !== "mpCode") return;
+      e.stopImmediatePropagation();                       // the game never sees these keys (typing still works)
+      if (ev === "keydown" && e.key === "Enter") (id === "mpInput" ? sendChat() : join());
+    }, true);
+  }
+
+  // ---------- UI (chunky pop style: dark night sky, thick outlines, heavy shadows) ----------
+  function buildUi() {
+    if ($("mpLobby")) return;
+    const css = document.createElement("style");
+    css.textContent = `
+      .mpOv{position:fixed;inset:0;z-index:50;display:none;align-items:center;justify-content:center;
+        background:radial-gradient(circle at 30% 20%,#2b1a5e,#0b0820 70%);font-family:system-ui,sans-serif;color:#fff}
+      .mpCard{background:#1b1233;border:5px solid #0a0618;border-radius:22px;box-shadow:0 10px 0 #0a0618,0 18px 30px #000a;
+        padding:22px 26px;width:min(92vw,420px);display:flex;flex-direction:column;gap:12px;text-align:center}
+      .mpCard h2{margin:0;font-size:26px;color:#ffd23f;text-shadow:0 3px 0 #0a0618}
+      .mpB{font:800 16px system-ui;padding:12px;border:4px solid #0a0618;border-radius:14px;cursor:pointer;color:#0a0618;
+        background:#4cc9f0;box-shadow:0 5px 0 #0a0618}.mpB:active{transform:translateY(4px);box-shadow:0 1px 0 #0a0618}
+      .mpB.y{background:#ffd23f}.mpB.p{background:#ff6b9d}.mpB.g{background:#7bed9f}
+      .mpCard input{font:800 22px system-ui;text-align:center;letter-spacing:6px;text-transform:uppercase;padding:10px;
+        border:4px solid #0a0618;border-radius:14px;background:#2a1d4d;color:#fff}
+      .mpP{background:#2a1d4d;border:3px solid #0a0618;border-radius:12px;padding:8px;font-weight:700}
+      #mpCodeShow{font:900 38px system-ui;letter-spacing:8px;color:#4cc9f0;text-shadow:0 4px 0 #0a0618}
+      #mpMsg{color:#ff6b9d;min-height:18px;font-size:13px}
+      #mpNightRow{align-items:center;justify-content:center;gap:12px;font-weight:800}
+      #mpNightRow .mpB{padding:4px 14px}#mpNightNum{font:900 26px system-ui;color:#ffd23f;min-width:26px}
+      /* chat: a small button on the right edge so it never covers the mask / camera bars */
+      #mpChatBtn{position:fixed;right:8px;top:40%;z-index:60;display:none;border:4px solid #0a0618;border-radius:14px;background:#ffd23f;
+        box-shadow:0 4px 0 #0a0618;font:800 14px system-ui;padding:6px 10px;cursor:pointer}
+      #mpFloat{position:fixed;right:8px;top:calc(40% + 48px);z-index:60;width:min(260px,50vw);display:flex;flex-direction:column;gap:3px;
+        pointer-events:none;font:12px system-ui;color:#fff}
+      #mpFloat .mpLine,#mpLog .mpLine{background:#1b1233dd;border:2px solid #0a0618;border-radius:10px;padding:3px 7px}
+      #mpChatPanel{position:fixed;right:8px;top:calc(40% + 48px);z-index:61;width:min(280px,70vw);display:none;flex-direction:column;gap:5px;
+        background:#1b1233;border:4px solid #0a0618;border-radius:16px;box-shadow:0 6px 0 #0a0618;padding:8px;font:12px system-ui;color:#fff}
+      #mpLog{max-height:140px;overflow:auto;display:flex;flex-direction:column;gap:3px}
+      #mpChatPanel .row{display:flex;gap:4px}
+      #mpInput{flex:1;min-width:0;border:3px solid #0a0618;border-radius:10px;padding:6px;background:#2a1d4d;color:#fff;font:13px system-ui}
+      #mpChatPanel button{border:3px solid #0a0618;border-radius:10px;background:#4cc9f0;font-weight:800;cursor:pointer;padding:3px 8px}`;
+    document.head.appendChild(css);
+    const wrap = document.createElement("div");
+    wrap.innerHTML = `
+      <div id="mpLobby" class="mpOv"><div class="mpCard">
+        <h2>MULTIPLAYER</h2>
+        <button class="mpB y" id="mpMake">CREATE LOBBY</button>
+        <div>or join a friend</div>
+        <input id="mpCode" maxlength="5" placeholder="CODE">
+        <button class="mpB g" id="mpJoin">JOIN</button>
+        <div id="mpMsg"></div>
+        <button class="mpB p" id="mpBack">BACK</button>
+      </div></div>
+      <div id="mpRoom" class="mpOv"><div class="mpCard">
+        <h2>LOBBY</h2><div id="mpCodeShow"></div>
+        <div id="mpPlayers" style="display:flex;flex-direction:column;gap:6px"></div>
+        <div id="mpNightRow" style="display:none"><button class="mpB" id="mpNM">-</button>NIGHT <span id="mpNightNum">1</span><button class="mpB" id="mpNP">+</button></div>
+        <button class="mpB y" id="mpStart">START NIGHT</button>
+        <div id="mpWait"></div>
+        <button class="mpB" id="mpMic">🎙 JOIN VOICE</button>
+        <button class="mpB p" id="mpLeave">LEAVE</button>
+      </div></div>
+      <button id="mpChatBtn">💬</button>
+      <div id="mpFloat"></div>
+      <div id="mpChatPanel"><div id="mpLog"></div>
+        <div class="row"><input id="mpInput" maxlength="200" placeholder="chat..."><button id="mpSend">SEND</button><button id="mpMic2">🎙</button></div></div>`;
+    document.body.appendChild(wrap);
+    $("mpMake").onclick = create; $("mpJoin").onclick = join;
+    $("mpBack").onclick = () => ($("mpLobby").style.display = "none");
+    $("mpLeave").onclick = leave; $("mpSend").onclick = sendChat;
+    $("mpMic").onclick = toggleMute; $("mpMic2").onclick = toggleMute;
+    $("mpChatBtn").onclick = () => { const p = $("mpChatPanel"); p.style.display = p.style.display === "flex" ? "none" : "flex"; if (p.style.display === "flex") $("mpInput").focus(); };
+    const setNight = (d) => { S.night = Math.max(1, Math.min(S.cfg.maxNight || 6, S.night + d)); refreshRoom(); send("night", { night: S.night }); };
+    $("mpNM").onclick = () => setNight(-1); $("mpNP").onclick = () => setNight(1);
+    $("mpStart").onclick = () => {
+      if (!isHost()) return;
+      const extra = (S.cfg.getStartExtra && S.cfg.getStartExtra()) || {};
+      const seed = Date.now() % 1e9;
+      send("start", { level: S.night, seed, extra }); hideRoom();
+      if (S.cfg.start) S.cfg.start(S.night, seed, extra);
+    };
+  }
+
+  return api;
+})();
+
+
 /* =====================================================================
    GLOBAL SETTINGS + ACCOUNTS (tools/global.js)
    Shared by the tape select menu (index.html loads this file) and both
@@ -1823,7 +2423,7 @@ function friendlyError(msg) {
 }
 
 
-const DEVLOG = [{"date": "2026-10-14", "tapes": [1], "text": "Fried Rice at Eddie's is playable in the browser, with a game select menu."}, {"date": "2026-10-14", "tapes": [1], "text": "The title music stops when a night starts, and the bottom button bar is gone."}, {"date": "2026-10-14", "tapes": [1], "text": "Spinning rice bowl loading screen that starts by itself."}, {"date": "2026-10-14", "tapes": [1], "text": "Mods, a new Settings screen, a new menu font and real text on the custom night."}, {"date": "2026-10-14", "tapes": [1], "text": "Full character drawings everywhere, with the faces as their own files."}, {"date": "2026-10-14", "tapes": [1], "text": "Mod template: every picture as a PNG, and mods can use any image type."}, {"date": "2026-10-14", "tapes": [1], "text": "The fan-made cast is used everywhere, and the animation is smoother."}, {"date": "2026-10-14", "tapes": [1], "text": "Smooth movement, turning, resizing and fading (like TurboWarp)."}, {"date": "2026-10-15", "tapes": [1], "text": "The whole game was rewritten by hand as a real browser game (no Scratch converter)."}, {"date": "2026-10-15", "tapes": [1], "text": "New tab icons: the rice bowl for the menu, Eddie for this tape."}, {"date": "2026-10-15", "tapes": [1], "text": "The whole box around SETTINGS can be clicked."}, {"date": "2026-10-15", "tapes": [1], "text": "Three save files, picked on the menu. Mods are saved in the browser."}, {"date": "2026-10-15", "tapes": [1], "text": "New phone calls for nights 1 to 4, with a ringtone before each call."}, {"date": "2026-10-15", "tapes": [1], "text": "iPhone-style call banner with a green caller circle."}, {"date": "2026-10-15", "tapes": [1], "text": "Steam-style achievements (saved per file), and the camera name shows on the monitor."}, {"date": "2026-10-15", "tapes": [1], "text": "Child's Play achievement (custom night with everyone on 3 or lower) and a BACK button on the custom night."}, {"date": "2026-10-15", "tapes": [1], "text": "Debug mode: no saving and no achievements while it is on."}, {"date": "2026-10-15", "tapes": [1], "text": "The custom night is always on the title menu. Night 6 still needs nights 1 to 5 beaten."}, {"date": "2026-10-16", "tapes": [1, 2], "text": "Both tapes are now plain web pages with the code inside."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Smoother drawing. No static anywhere in Tape 2."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Mods have no limits: code, new pictures and sounds, any file, and no more 5 MB cap."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "After every death: a VHS STOP screen and a guide on how to survive whoever got you."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "DOORS \"Self\" plays during the VHS guide."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "Devlog button in Settings: every update to the game."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "New Settings button on the tape menu for every tape: brightness, picture quality, master/music/sound volume."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Parental settings (with an optional PIN): block mods, block jumpscares, story mode only, and chicken mode (10x easier, no achievements)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Accounts: sign in to keep your save files, settings and mods on any device."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Workshop! Settings > Mods > LOAD PACKED > WORKSHOP: browse and install mods other players published, no account needed."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "With an account you can publish your unpacked mods to the Workshop, edit them later, and mark them mature (hidden from the list, link only)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Mods are uploaded as one picture (the whole mod packed into its pixels) and turned back into the real files when loaded."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "PICK .ZIP also takes a mod image (.png), so a mod can be shared as a single picture."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "No more mod limit: mods are saved entirely in the browser's file storage (not the small 5 MB storage), so huge mods load fine. Old mods move over by themselves."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "The Mods screen shows how much room your browser gives mods."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "New Font setting (menu Settings > Visuals, and each tape's Settings): Original, Dyslexic (OpenDyslexic) and whoo hoo super mario on the ps4 (every word memified). It changes words only, never pictures."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Demo until October 31 at 1 PM: Tape 1 has Night 1 and Dine In, and Tape 2 shows a countdown. Everything opens on release day."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Story Mode (Tape 0 on the menu): play every tape in order on one path, nights 1 to 5 then the 6th night and custom night. Beat nights to earn EXP and level up your account."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Shop in Story Mode: trade EXP for items that work in every night while signed in: Frying Pan, Stopwatch, Battery Pack, X-Ray Glasses, Bear Trap and Air Horn. Spending EXP never lowers your level."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Pause menu: press Esc (or the II button in the corner) during a night. Resume, Journal, Settings or Quit. The night also pauses itself when you switch tabs."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The Journal (in the pause menu): a help guide on the blue VHS screen with Entities, Mechanics, Items, Cameras and Summary chapters, with routes, how to stop each one, little camera maps and pixel icons."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The night goes a little faster while the cameras are up."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "New limited achievement: OG. Play between Oct 24 and Nov 10, 2026 to get it, plus a free 500 EXP on your account (once) if you are signed in."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "You can pause on the title screen and the custom night screen too. The pause button moved to the top right corner, and the pause menu has a new button that takes you back to the tape select menu (or the Story Mode hub)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The pause button is bigger and shows a real pause symbol."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The OG achievement is now a BONUS: you can still get it, but it no longer counts in your achievement total, so everyone can still reach 100%."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Fixed the tape select menu showing nothing after the last update."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "A click that changes the screen no longer also clicks something on the next screen."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Cleaned out pictures and sounds the game never used, so the tapes download a little faster."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Small pictures are now packed into the game itself, so the tapes are made of far fewer files."}];
+const DEVLOG = [{"date": "2026-10-14", "tapes": [1], "text": "Fried Rice at Eddie's is playable in the browser, with a game select menu."}, {"date": "2026-10-14", "tapes": [1], "text": "The title music stops when a night starts, and the bottom button bar is gone."}, {"date": "2026-10-14", "tapes": [1], "text": "Spinning rice bowl loading screen that starts by itself."}, {"date": "2026-10-14", "tapes": [1], "text": "Mods, a new Settings screen, a new menu font and real text on the custom night."}, {"date": "2026-10-14", "tapes": [1], "text": "Full character drawings everywhere, with the faces as their own files."}, {"date": "2026-10-14", "tapes": [1], "text": "Mod template: every picture as a PNG, and mods can use any image type."}, {"date": "2026-10-14", "tapes": [1], "text": "The fan-made cast is used everywhere, and the animation is smoother."}, {"date": "2026-10-14", "tapes": [1], "text": "Smooth movement, turning, resizing and fading (like TurboWarp)."}, {"date": "2026-10-15", "tapes": [1], "text": "The whole game was rewritten by hand as a real browser game (no Scratch converter)."}, {"date": "2026-10-15", "tapes": [1], "text": "New tab icons: the rice bowl for the menu, Eddie for this tape."}, {"date": "2026-10-15", "tapes": [1], "text": "The whole box around SETTINGS can be clicked."}, {"date": "2026-10-15", "tapes": [1], "text": "Three save files, picked on the menu. Mods are saved in the browser."}, {"date": "2026-10-15", "tapes": [1], "text": "New phone calls for nights 1 to 4, with a ringtone before each call."}, {"date": "2026-10-15", "tapes": [1], "text": "iPhone-style call banner with a green caller circle."}, {"date": "2026-10-15", "tapes": [1], "text": "Steam-style achievements (saved per file), and the camera name shows on the monitor."}, {"date": "2026-10-15", "tapes": [1], "text": "Child's Play achievement (custom night with everyone on 3 or lower) and a BACK button on the custom night."}, {"date": "2026-10-15", "tapes": [1], "text": "Debug mode: no saving and no achievements while it is on."}, {"date": "2026-10-15", "tapes": [1], "text": "The custom night is always on the title menu. Night 6 still needs nights 1 to 5 beaten."}, {"date": "2026-10-16", "tapes": [1, 2], "text": "Both tapes are now plain web pages with the code inside."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Smoother drawing. No static anywhere in Tape 2."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Mods have no limits: code, new pictures and sounds, any file, and no more 5 MB cap."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "After every death: a VHS STOP screen and a guide on how to survive whoever got you."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "DOORS \"Self\" plays during the VHS guide."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "Devlog button in Settings: every update to the game."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "New Settings button on the tape menu for every tape: brightness, picture quality, master/music/sound volume."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Parental settings (with an optional PIN): block mods, block jumpscares, story mode only, and chicken mode (10x easier, no achievements)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Accounts: sign in to keep your save files, settings and mods on any device."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Workshop! Settings > Mods > LOAD PACKED > WORKSHOP: browse and install mods other players published, no account needed."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "With an account you can publish your unpacked mods to the Workshop, edit them later, and mark them mature (hidden from the list, link only)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Mods are uploaded as one picture (the whole mod packed into its pixels) and turned back into the real files when loaded."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "PICK .ZIP also takes a mod image (.png), so a mod can be shared as a single picture."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "No more mod limit: mods are saved entirely in the browser's file storage (not the small 5 MB storage), so huge mods load fine. Old mods move over by themselves."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "The Mods screen shows how much room your browser gives mods."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "New Font setting (menu Settings > Visuals, and each tape's Settings): Original, Dyslexic (OpenDyslexic) and whoo hoo super mario on the ps4 (every word memified). It changes words only, never pictures."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Demo until October 31 at 1 PM: Tape 1 has Night 1 and Dine In, and Tape 2 shows a countdown. Everything opens on release day."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Story Mode (Tape 0 on the menu): play every tape in order on one path, nights 1 to 5 then the 6th night and custom night. Beat nights to earn EXP and level up your account."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Shop in Story Mode: trade EXP for items that work in every night while signed in: Frying Pan, Stopwatch, Battery Pack, X-Ray Glasses, Bear Trap and Air Horn. Spending EXP never lowers your level."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Pause menu: press Esc (or the II button in the corner) during a night. Resume, Journal, Settings or Quit. The night also pauses itself when you switch tabs."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The Journal (in the pause menu): a help guide on the blue VHS screen with Entities, Mechanics, Items, Cameras and Summary chapters, with routes, how to stop each one, little camera maps and pixel icons."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The night goes a little faster while the cameras are up."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "New limited achievement: OG. Play between Oct 24 and Nov 10, 2026 to get it, plus a free 500 EXP on your account (once) if you are signed in."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "You can pause on the title screen and the custom night screen too. The pause button moved to the top right corner, and the pause menu has a new button that takes you back to the tape select menu (or the Story Mode hub)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The pause button is bigger and shows a real pause symbol."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The OG achievement is now a BONUS: you can still get it, but it no longer counts in your achievement total, so everyone can still reach 100%."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Fixed the tape select menu showing nothing after the last update."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "A click that changes the screen no longer also clicks something on the next screen."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Cleaned out pictures and sounds the game never used, so the tapes download a little faster."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Small pictures are now packed into the game itself, so the tapes are made of far fewer files."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "MULTIPLAYER! Press Multiplayer on the title screen (you need an account) to make a lobby or join one with a 5 letter code. Up to 4 players, with text chat and voice chat."}, {"date": "2026-12-20", "tapes": [1], "text": "Multiplayer: doors and lights are shared, and little guys show who is watching which camera."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "LIGHT MODE for slower computers: it turns on by itself on weak PCs and after a crash. Add ?lite=1 (light), ?lite=2 (lightest) or ?lite=0 (off) to the page address to pick it yourself."}];
 
 /* =====================================================================
    PICTURES AND SOUNDS
@@ -2862,9 +3462,11 @@ const Files = {
   black(img) {
     if (!this.blacks.has(img)) {
       const c = document.createElement("canvas");
-      c.width = img.naturalWidth || img.width; c.height = img.naturalHeight || img.height;
+      // light mode (tools/lowend.js): the black copy is only a silhouette, so half size is plenty (saves memory)
+      const s = typeof LowEnd !== "undefined" && LowEnd.on ? 0.5 : 1;
+      c.width = Math.max(1, Math.round((img.naturalWidth || img.width) * s)); c.height = Math.max(1, Math.round((img.naturalHeight || img.height) * s));
       const g = c.getContext("2d");
-      g.drawImage(img, 0, 0);
+      g.drawImage(img, 0, 0, c.width, c.height);
       g.globalCompositeOperation = "source-in";
       g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height);
       this.blacks.set(img, c);
@@ -2879,7 +3481,9 @@ const Files = {
     const tick = () => onProgress(++done / total);
     const loadOne = url => new Promise(res => {
       const img = new Image();
-      img.onload = () => (img.decode ? img.decode().catch(() => {}) : Promise.resolve()).then(() => res(img));
+      // light mode: do not decode everything up front (that is what ran weak PCs out of memory); the browser decodes a picture when it is first drawn
+      const lazy = typeof LowEnd !== "undefined" && LowEnd.lazyDecode;
+      img.onload = () => (img.decode && !lazy ? img.decode().catch(() => {}) : Promise.resolve()).then(() => res(img));
       img.onerror = () => { console.warn("Missing image", url); res(null); };
       img.src = url;
     });
@@ -2899,7 +3503,7 @@ const Files = {
     };
     // a few files at a time so the browser stays responsive
     const queue = [...imagePaths.map(u => () => loadImage(u)), ...soundPaths.map(u => () => loadSound(u))];
-    const workers = Array.from({ length: 8 }, async () => { while (queue.length) await queue.shift()(); });
+    const workers = Array.from({ length: typeof LowEnd !== "undefined" && LowEnd.on ? 4 : 8 }, async () => { while (queue.length) await queue.shift()(); });
     await Promise.all(workers);
   }
 };
@@ -3093,6 +3697,12 @@ function inBox(p, x, y, size, px, py, pad = 0) {
    last update, and the screen draws them part of the way between the
    old and new value, so motion looks smooth instead of steppy.
    --------------------------------------------------------------------- */
+// When memory gets tight (tools/lowend.js watchdog): drop the copies that can be made again
+if (typeof LowEnd !== "undefined") LowEnd.onPressure(() => {
+  Files.blacks.clear();
+  for (const p of pictureCache.values()) p._mask = undefined;
+});
+
 class Smooth {
   constructor() { this.now = {}; this.before = {}; }
   set(key, v) { this.now[key] = v; if (!(key in this.before)) this.before[key] = v; }
@@ -4010,6 +4620,55 @@ class Game {
     this.makeSpeakers();
     this.screen = "black";
     this.layers = [];               // full-screen pictures on top (endings, game over...)
+    this.mpSetup();
+  }
+
+  /* ---------------------------------------------------------------
+     MULTIPLAYER (tools/multiplayer.js, Mp)
+     The HOST runs the AI scripts (Weddy, Cheddy, Endo, Eddie), the clock and the power.
+     Everybody else receives the host's state (snapshots) and sends events.
+     Doors are shared, lights are shared, camera viewers are shown.
+     Everything below only does something while Mp.active.
+     --------------------------------------------------------------- */
+  mpSetup() {
+    Mp.init({
+      tape: TAPE, maxNight: 6, getGame: () => this,
+      // the parts of game.n the host sends to everybody (5 times a second)
+      syncPaths: ["power", "hour", "clock", "ai", "bonnie", "chica", "freddy", "foxy"],
+      start: level => { this.level = level; this.died = false; this.phoneMuted = false; this.startNight(); },
+      onSnap: old => this.mpSnap(old),
+      onEvent: (name, arg) => this.mpEvent(name, arg),
+    });
+  }
+  // Is anybody (me or another player) watching the cameras / this camera room?
+  anyCams() { return this.n.camsUp || Mp.anyCams(); }
+  watching(room) { return (this.n.camsUp && this.n.camera === room) || Mp.viewers(room).length > 0; }
+  // Tell the others what I am doing + publish my lights (called every update of a night)
+  mpPublish() {
+    const n = this.n;
+    Mp.setState({ cam: n.camsUp ? n.camera : null, mon: n.monitorUp || n.monitorFrame > 0, night: true });
+    Mp.setFlash("left", n.leftLight); Mp.setFlash("right", n.rightLight);
+  }
+  // The host's state changed: black out the camera I watch when someone moves there
+  mpSnap(old) {
+    const n = this.n;
+    for (const k of ["bonnie", "chica", "freddy"]) {
+      const was = old[k] && old[k].at, now = n[k].at;
+      if (was === undefined || was === now) continue;
+      if (n.camsUp && (was === n.camera || now === n.camera)) this.interrupt();
+      if (now === "Got You") { if (k === "bonnie") n.leftLight = false; if (k === "chica") n.rightLight = false; }   // they are in: the light goes out
+    }
+  }
+  // Things that happen on the OTHER computers
+  mpEvent(name, arg) {
+    const n = this.n;
+    if (this.screen !== "night" || !n) return;
+    if (name === "door") { n[arg.side + "Door"] = arg.on; this.sp.doors.play("Door L", "SFXBible_12478"); }   // doors are shared
+    else if (name === "scare") this.jumpscare(arg, true);                  // somebody got caught: everybody gets caught
+    else if (name === "powerOut") { if (!n.powerOut) this.powerOut(); }
+    else if (name === "sixam") { if (!n.frozen) this.sixAM(); }
+    else if (name === "steps") this.footsteps(arg);
+    else if (name === "foxyRun") { if (Mp.isHost() && n.foxy.stage === 4) this.foxyRun(); }   // a player looked at the west hall
   }
 
   /* ---------------------------------------------------------------
@@ -4056,6 +4715,7 @@ class Game {
   update() {
     this.smooth.snapshot();
     this.tick = (this.tick || 0) + 1;
+    Mp.tick();
     if (!this.paused) {
       this.scripts.update();
       if (this.screen === "title") this.updateTitle();
@@ -4086,7 +4746,8 @@ class Game {
   go(screen) {
     if (screen !== "night") ItemBar.show(false);          // item bar: nights only
     Pause.game = this;
-    Pause.showButton(Pause.allowed(screen));              // II button: title, custom night and nights
+    Pause.showButton(Pause.allowed(screen) && !Mp.active);   // II button: title, custom night and nights (not in multiplayer)
+    if (screen !== "night" && Mp.active) Mp.reset();       // tell the others I am not in the night any more
     this.scripts.stopAll();
     this.layers = [];
     this.screen = screen;
@@ -4182,6 +4843,7 @@ class Game {
     if (Demo.on()) { this.selected = "new"; this.level = 1; }      // demo: only Night 1
     this.hovered = null;
     this.settingsHover = false;
+    if (Mp.active) Mp.showRoom();       // multiplayer: back to the lobby for the next night
     this.face = 1;                      // which flickering face picture
     this.smooth.jump("titleX", 105); this.smooth.jump("titleY", 106);
     this.titleDir = -172;               // the title text wobbles in a little circle
@@ -4212,7 +4874,12 @@ class Game {
     const aHover = this.mouse.x > 375 && this.mouse.y > 296 && this.mouse.y < 314;
     if (aHover && !this.achHover) this.sp.blip.play("new game", "blip3");
     this.achHover = aHover;
+    // the MULTIPLAYER button (bottom middle): not in the demo or in Story Mode
+    const mHover = this.mpButton() && this.mouse.x > 150 && this.mouse.x < 290 && this.mouse.y > 298 && this.mouse.y < 322;
+    if (mHover && !this.mpHover) this.sp.blip.play("new game", "blip3");
+    this.mpHover = mHover;
     for (const c of this.clicks) {
+      if (mHover) { Mp.openLobby(); return; }
       if (aHover) { openAchievements(); return; }
       if (sHover) { openSettings(); return; }
       if (over) { this.choose(over.id); return; }
@@ -4227,6 +4894,8 @@ class Game {
       } else if (k === "enter") { this.choose(this.selected); return; }
     }
   }
+
+  mpButton() { return !Demo.on() && !Story.on && !Global.storyOnly(); }
 
   // Menu words are wide boxes; only count the part with letters in it
   textHit(item) {
@@ -4276,6 +4945,12 @@ class Game {
     ctx.textAlign = "right"; ctx.textBaseline = "middle";
     ctx.fillStyle = this.achHover ? "#f7931e" : "#fff";
     ctx.fillText(ACH_WORD("Achievements") + "  " + got + "/" + COUNTED_ACHIEVEMENTS.length, 472, 305);
+    if (this.mpButton()) {
+      ctx.textAlign = "center"; ctx.font = '10px "Share Tech Mono"';
+      ctx.fillStyle = this.mpHover ? "#f7931e" : "#fff";
+      ctx.fillText("MULTIPLAYER", 220, 310);
+    }
+    ctx.textAlign = "right";
     // DEMO tag + countdown in the top right corner
     if (Demo.on()) {
       ctx.textBaseline = "top"; ctx.font = '10px "Share Tech Mono"'; ctx.fillStyle = "#f7931e";
@@ -4387,12 +5062,14 @@ class Game {
     sp.map.setVolume(0);
     sp.map.play("map", "EerieAmbienceLargeSca_MV005", { loop: true });
 
-    this.runPower();
+    if (!Mp.isClient()) {                // multiplayer: only the host runs the power and the AI
+      this.runPower();
+      this.runBonnie();
+      this.runChica();
+      this.runFoxy();
+      this.runFreddy();
+    }
     this.runPhone();
-    this.runBonnie();
-    this.runChica();
-    this.runFoxy();
-    this.runFreddy();
     this.runCameraPan();
     this.runAmbience();
     if (settings.jumpscares === "1") this.runHallucinations();
@@ -4404,9 +5081,9 @@ class Game {
     n.stopwatchUsed = false;
     for (const k of ["bonnie", "chica", "freddy", "foxy"]) n[k].stunUntil = 0;
     ItemBar.attach(this);
-    ItemBar.show(true);
+    ItemBar.show(!Mp.active);            // shop items are off in multiplayer (they change the AI)
     Pause.attach(this);
-    Pause.showButton(true);
+    Pause.showButton(!Mp.active);
   }
 
   // --------------------------------------------------------------
@@ -4416,13 +5093,14 @@ class Game {
   updateClock() {
     const n = this.n;
     n.time += TICK;
-    n.clock += TICK * (n.camsUp ? CAM_TIME_SPEED : 1);    // the night goes a little faster while you watch the cameras
+    if (Mp.isClient()) return;                            // multiplayer: the host keeps the time (hour and clock arrive in its snapshots)
+    n.clock += TICK * (this.anyCams() ? CAM_TIME_SPEED : 1);    // the night goes a little faster while somebody watches the cameras
     if (n.clock < 90) return;
     n.clock -= 90;
     n.hour++;
     if (n.hour === 2) n.ai.bonnie++;
     if (n.hour === 3 || n.hour === 4) { n.ai.bonnie++; n.ai.chica++; n.ai.foxy++; }
-    if (n.hour === 6) this.sixAM();
+    if (n.hour === 6) { if (Mp.active) Mp.event("sixam"); this.sixAM(); }
   }
 
   // --------------------------------------------------------------
@@ -4431,7 +5109,8 @@ class Game {
   // --------------------------------------------------------------
   usage() {
     const n = this.n;
-    return 1 + n.leftDoor + n.leftLight + n.rightDoor + n.rightLight + n.camsUp;
+    // (multiplayer: every player's lights and cameras use power)
+    return 1 + n.leftDoor + (n.leftLight || Mp.flashing("left")) + n.rightDoor + (n.rightLight || Mp.flashing("right")) + (n.camsUp ? 1 : 0) + Mp.camCount();
   }
   runPower() {
     const n = this.n;
@@ -4442,6 +5121,7 @@ class Game {
         const extra = this.level < 5 ? (this.level - 1) / 10 : 0.4;
         n.power -= (this.usage() + extra) * Global.drain();     // (chicken mode: 3x slower)
       }
+      if (Mp.active) Mp.event("powerOut");
       this.powerOut();
     }.call(this));
   }
@@ -4637,6 +5317,7 @@ class Game {
   arriveCheck(room) { if (this.n.camsUp && room === this.n.camera) this.interrupt(); }
 
   footsteps(howClose) {
+    if (Mp.active && Mp.isHost()) Mp.event("steps", howClose);      // the others hear them too
     const vol = { far: 10, close: 20, closer: 30, "very close": 40 }[howClose];
     this.sp.steps.setVolume(vol);
     this.sp.steps.play("Usage word", "deep steps");
@@ -4652,7 +5333,7 @@ class Game {
     // cooldown: looking at the cameras resets it, the office counts it down
     this.scripts.run("foxy", function* () {
       for (;;) {
-        if (n.camsUp) { f.cooldown = randFloat(1, 17.5); yield 1.1; }
+        if (this.anyCams()) { f.cooldown = randFloat(1, 17.5); yield 1.1; }
         else if (f.cooldown > 0) { yield 0.5; f.cooldown -= 0.5; }
         else yield;
       }
@@ -4716,7 +5397,7 @@ class Game {
           if (n.camsUp) this.lowerMonitor();
           return this.jumpscare("Eddie");
         }
-        if (n.camsUp && n.camera === fr.at) continue;        // you are watching him
+        if (this.watching(fr.at)) continue;        // somebody is watching him
         this.freddyRunSound();
         if (path[fr.at]) {
           const [to, vol] = path[fr.at];
@@ -4724,7 +5405,7 @@ class Game {
           this.sp.eddie.setVolume(vol);
         } else if (fr.at === "E. Hall Corner") {
           // he waits until you look at a different camera, then walks in (unless the door is shut)
-          yield () => n.camsUp && n.camera !== fr.at;
+          yield () => this.anyCams() && !this.watching(fr.at);
           if (n.rightDoor) { fr.at = "East Hall"; this.sp.eddie.setVolume(60); }
           else { fr.at = "Got You"; this.sp.eddie.setVolume(80); }
           this.freddyRunSound();
@@ -4916,7 +5597,7 @@ class Game {
   showCamera() {
     const n = this.n;
     this.pickRoomPictures();
-    if (n.camera === "West Hall" && n.foxy.stage === 4) this.foxyRun();
+    if (n.camera === "West Hall" && n.foxy.stage === 4) { this.foxyRun(); if (Mp.isClient()) Mp.toHost("foxyRun"); }
     if (n.camera === "W. Hall Corner" && n.goldenLaugh) {
       n.goldenLaugh = false;
       this.sp.corner.play("west hall corner", "Laugh_Giggle_Girl_1");
@@ -5085,6 +5766,7 @@ class Game {
     for (const k of this.keys) {
       if (k === "space" && !n.powerOut && (n.monitorFrame === 0)) this.flipMonitor();
     }
+    if (Mp.active) this.mpPublish();         // tell the others about my camera, monitor and lights
   }
 
   // The office picture: lights, who is at the window, and the flicker
@@ -5092,8 +5774,9 @@ class Game {
     const n = this.n;
     if (n.powerOut) return;
     const flick = () => (this.tick % 5 === 4 ? "normal2" : "normal");        // the room light flickers
-    if (n.leftLight) n.officePic = n.hallFlicker > 1 ? (n.bonnie.at === "Ready to Attack" ? "left light bonnie" : "left light on") : flick();
-    else if (n.rightLight) n.officePic = n.hallFlicker > 1 ? (n.chica.at === "Ready to Attack" ? "right light chica" : "right light on") : flick();
+    const lL = n.leftLight || Mp.flashing("left"), lR = n.rightLight || Mp.flashing("right");   // my light OR another player's
+    if (lL) n.officePic = n.hallFlicker > 1 ? (n.bonnie.at === "Ready to Attack" ? "left light bonnie" : "left light on") : flick();
+    else if (lR) n.officePic = n.hallFlicker > 1 ? (n.chica.at === "Ready to Attack" ? "right light chica" : "right light on") : flick();
     else n.officePic = flick();
   }
 
@@ -5102,8 +5785,8 @@ class Game {
     const n = this.n;
     if (n.bonnie.at !== "Ready to Attack") n.scareLeft = true;
     if (n.chica.at !== "Ready to Attack") n.scareRight = true;
-    if (n.leftLight && n.bonnie.at === "Ready to Attack" && n.scareLeft) { n.scareLeft = false; this.sp.nose.play("nose", "windowscare"); }
-    else if (n.rightLight && n.chica.at === "Ready to Attack" && n.scareRight) { n.scareRight = false; this.sp.nose.play("nose", "windowscare"); }
+    if ((n.leftLight || Mp.flashing("left")) && n.bonnie.at === "Ready to Attack" && n.scareLeft) { n.scareLeft = false; this.sp.nose.play("nose", "windowscare"); }
+    else if ((n.rightLight || Mp.flashing("right")) && n.chica.at === "Ready to Attack" && n.scareRight) { n.scareRight = false; this.sp.nose.play("nose", "windowscare"); }
   }
 
   // The bar at the bottom: move the mouse over it to flip the monitor
@@ -5161,6 +5844,7 @@ class Game {
       else if (someoneIn) this.sp.nose.play("nose", "error");
       else { n[door] = true; this.sp.doors.play("Door L", "SFXBible_12478"); }
     }
+    if (Mp.active && y < 198) Mp.event("door", { side, on: n[door] });     // doors are shared by everybody
   }
 
   /* --------------------------------------------------------------
@@ -5219,9 +5903,11 @@ class Game {
   /* --------------------------------------------------------------
      JUMPSCARES
      -------------------------------------------------------------- */
-  jumpscare(who) {
+  jumpscare(who, remote) {
     const n = this.n;
-    if (this.panSave(who)) return;              // the frying pan (shop item): BONK, you live
+    if (Mp.active && n.jumpscare) return;                  // (a second scare from another player)
+    if (Mp.active && !remote) Mp.event("scare", who);      // one caught = all caught
+    if (!Mp.active && this.panSave(who)) return;           // the frying pan (shop item): BONK, you live (not in multiplayer)
     // the night stops: nobody moves, the clock stops
     this.scripts.stop("night", "bonnie", "chica", "foxy", "freddy", "halluc", "breath", "golden", "powerout", "jingle", "dance", "phone", "ring");
     n.hallucination = null;
@@ -5257,6 +5943,7 @@ class Game {
     this.scripts.run("gameover", function* () {
       // the VHS STOP screen and the survival guide (vhs.js, guide.js)
       yield* this.playGuide(this.killer, this.killedByPowerOut);
+      if (Mp.active) return this.showTitle();                 // multiplayer: the lobby is waiting
       const card = this.overlay("Backdrop", js ? "mike stuffed" : "NoJS" + this.killer, { fade: 0 });
       // a tiny chance of something worse while you look at it
       this.scripts.run("gameover", function* () {
@@ -5340,6 +6027,7 @@ class Game {
 
   nightWon() {
     const L = this.level;
+    if (Mp.active) return this.showTitle();              // multiplayer: no solo progress, back to the lobby
     // achievements for surviving
     if (L <= 6) this.unlock("night" + L);
     if (this.n && this.n.power >= 300) this.unlock("frugal");
@@ -5543,6 +6231,10 @@ class Game {
       draw(ctx, pic("map", n.mapBlink ? "dot big" : "dot small"), 390, 240, { size: 40 });
       const blink = Math.floor(this.tick / 15) % 2 === 0;
       for (const cam of CAMERAS) draw(ctx, pic(cam.button, cam.room === room && blink ? "Active" : "Inactive"), cam.x, cam.y, { size: 40 });
+      if (Mp.active) {
+        // little guys on the camera buttons for the other players who are watching them
+        for (const cam of CAMERAS) Mp.drawViewerIcons(ctx, cam.x - 8, cam.y - 20, cam.room);
+      }
       this.drawItemsOnMap(ctx);                  // bear trap + x-ray glasses (shop items)
       if (n.redDot) draw(ctx, pic("red dot", "blinking"), 35, 85, { size: 40 });
       // which camera this is, next to the red recording dot ("CAM 1A  Show Stage")
@@ -5553,6 +6245,7 @@ class Game {
       ctx.fillStyle = "#fff";
       ctx.shadowColor = "#000"; ctx.shadowBlur = 2;
       ctx.fillText(ACH_WORD("CAM") + " " + cam.button.replace("CAM", "") + "   " + ACH_WORD(room), 48, 86);
+      if (Mp.active && Mp.viewers(room).length) { ctx.fillStyle = "#7bed9f"; ctx.fillText("+ " + Mp.viewers(room).join(", "), 48, 98); }
       ctx.restore();
     }
     // monitor flipping up or down
