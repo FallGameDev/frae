@@ -184,7 +184,7 @@ class Game {
       tape: TAPE, maxNight: 6, getGame: () => this,
       // the parts of game.n the host sends to everybody (5 times a second)
       syncPaths: ["power", "hour", "clock", "ai", "bonnie", "chica", "freddy", "foxy"],
-      start: level => { this.level = level; this.died = false; this.phoneMuted = false; this.startNight(); },
+      start: level => { Sound.stopAll(); this.level = level; this.died = false; this.phoneMuted = false; this.startNight(); },   // (stop the title song first)
       onSnap: old => this.mpSnap(old),
       onEvent: (name, arg) => this.mpEvent(name, arg),
     });
