@@ -323,7 +323,7 @@ class Game {
       tape: TAPE, maxNight: 6, getGame: () => this,
       // the parts of game.n the host sends to everybody (5 times a second)
       syncPaths: ["hour", "clock", "at", "ai", "visit", "bbIn", "mangleIn", "mangleAttack", "puppet", "musicBox", "foxy", "endo", "shadow"],
-      start: level => { this.level = level; this.died = false; this.startNight(); },
+      start: level => { Sound.stopAll(); this.level = level; this.died = false; this.startNight(); },   // (stop the title song first)
       onSnap: old => this.mpSnap(old),
       onEvent: (name, arg, from) => this.mpEvent(name, arg, from),
       onFlashStart: kind => { if (kind === "hall" && Mp.isHost() && this.n && this.screen === "night") this.flashedHall(); },   // another player's flash counts for Endo
