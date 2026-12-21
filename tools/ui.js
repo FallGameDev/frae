@@ -759,10 +759,12 @@ function openSettings() {
   buildSettings();
   $("#settingsPanel").hidden = false;
   game.paused = true;
+  if (typeof Muffle !== "undefined") Muffle.on("settings");     // the song sounds muffled while Settings is open
 }
 function closeSettings() {
   $("#settingsPanel").hidden = true;
   game.paused = false;
+  if (typeof Muffle !== "undefined") Muffle.off("settings");
   game.settingsClosed();
   canvas.focus();
 }
