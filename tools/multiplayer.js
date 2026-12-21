@@ -15,6 +15,36 @@
    The two game.js files call this module (Mp.*). Nothing else needs editing.
    ========================================================================== */
 
+/* ============================================================================
+   Muffle: makes the music sound like it is playing in the next room
+   (a low-pass filter on the music bus). Used while the Settings and Multiplayer
+   menus are open. Muffle.on() / Muffle.off(); it fades in and out by itself.
+   ========================================================================== */
+const Muffle = (() => {
+  let filter = null;
+  // Put the filter between the music bus and the master volume (once, the first time it is needed)
+  function setup() {
+    if (filter) return true;
+    if (typeof Sound === "undefined" || !Sound.ctx || !Sound.musicBus || !Sound.master) return false;
+    filter = Sound.ctx.createBiquadFilter();
+    filter.type = "lowpass"; filter.frequency.value = 22000; filter.Q.value = 0.7;
+    Sound.musicBus.disconnect();
+    Sound.musicBus.connect(filter);
+    filter.connect(Sound.master);
+    return true;
+  }
+  function to(freq) {
+    if (!setup()) return;
+    const t = Sound.ctx.currentTime;
+    filter.frequency.cancelScheduledValues(t);
+    filter.frequency.setTargetAtTime(freq, t, 0.12);      // a smooth fade, not a click
+  }
+  // Each menu has its own name, so closing one menu does not un-muffle the music while another is still open
+  const open = new Set();
+  const update = () => to(open.size ? 380 : 22000);
+  return { on(who = "menu") { open.add(who); update(); }, off(who = "menu") { open.delete(who); update(); } };
+})();
+
 const Mp = (() => {
   // ---------- settings ----------
   const MAX_PLAYERS = 4;
@@ -244,13 +274,24 @@ const Mp = (() => {
   }
 
   // ---------- lobby (database + UI) ----------
+  // The music is muffled while one of the multiplayer menus is open
+  function syncMuffle() {
+    const open = (id) => $(id) && $(id).style.display === "flex";
+    if (open("mpLobby") || open("mpRoom")) Muffle.on("multiplayer"); else Muffle.off("multiplayer");
+  }
   async function openLobby() {
     const me = await account();
-    if (!me) { alert("Multiplayer needs an account. Sign in from the main menu (Settings > Account) first."); return; }
-    S.me = { id: me.id, name: me.name }; S.token = me.token;
     buildUi(); $("mpMsg").textContent = "";
+    if (!me) {                                            // not signed in: say so inside the menu (no browser pop-up)
+      $("mpActions").style.display = "none";
+      $("mpMsg").textContent = "YOU NEED AN ACCOUNT TO PLAY WITH FRIENDS. SIGN IN FROM THE TAPE MENU: SETTINGS > ACCOUNT.";
+      $("mpLobby").style.display = "flex"; $("mpRoom").style.display = "none"; syncMuffle();
+      return;
+    }
+    $("mpActions").style.display = "flex";
+    S.me = { id: me.id, name: me.name }; S.token = me.token;
     if (S.code) return showRoom();
-    $("mpLobby").style.display = "flex"; $("mpRoom").style.display = "none";
+    $("mpLobby").style.display = "flex"; $("mpRoom").style.display = "none"; syncMuffle();
   }
   async function create() {
     try {
@@ -277,22 +318,23 @@ const Mp = (() => {
   // Show the lobby again (the game calls this when a night ends)
   function showRoom() {
     if (!S.code || !$("mpRoom")) return;
-    $("mpRoom").style.display = "flex"; refreshRoom();
+    $("mpRoom").style.display = "flex"; refreshRoom(); syncMuffle();
   }
   async function leave() {
     S.closing = true; stopVoice(); if (S.ws) S.ws.close();
     if (S.code && S.createdBy === S.me.id) { try { await rest("lobbies?code=eq." + S.code, { method: "DELETE" }); } catch (e) {} }
     S.code = null; S.topic = null; S.peers.clear(); S.myFlash = {}; S.my = { cam: null, mask: false, mon: false, night: false };
     ["mpLobby", "mpRoom", "mpChatPanel", "mpChatBtn"].forEach((i) => $(i) && ($(i).style.display = "none"));
+    syncMuffle();
   }
-  const hideRoom = () => { if ($("mpRoom")) $("mpRoom").style.display = "none"; };
+  const hideRoom = () => { if ($("mpRoom")) $("mpRoom").style.display = "none"; syncMuffle(); };
   const msg = (t) => { $("mpMsg").textContent = t; };
 
   function refreshRoom() {
     if (!$("mpPlayers") || !S.me) return;
     $("mpCodeShow").textContent = S.code || "";
     $("mpPlayers").innerHTML = [S.me, ...S.peers.values()]
-      .map((p) => `<div class="mpP">${p.id === hostId() ? "👑 " : ""}${esc(p.name)}${p.id === S.me.id ? " (you)" : ""}</div>`).join("");
+      .map((p) => `<div class="mpP"><span>${esc(p.name)}${p.id === S.me.id ? " (you)" : ""}</span><span class="mpTag">${p.id === hostId() ? "HOST" : ""}</span></div>`).join("");
     const host = isHost();
     $("mpStart").style.display = host ? "block" : "none";
     $("mpNightRow").style.display = host ? "flex" : "none";
@@ -337,9 +379,9 @@ const Mp = (() => {
     voiceBtn();
   }
   function voiceBtn() {
-    const t = S.voice.on ? (S.voice.muted ? "🔇 MUTED" : "🎙 MIC ON") : "🎙 JOIN VOICE";
-    if ($("mpMic")) $("mpMic").textContent = t;
-    if ($("mpMic2")) $("mpMic2").textContent = S.voice.on && S.voice.muted ? "🔇" : "🎙";
+    const t = S.voice.on ? (S.voice.muted ? "MUTED" : "MIC ON") : "JOIN VOICE";
+    if ($("mpMic")) { $("mpMic").textContent = t; $("mpMic").classList.toggle("on", S.voice.on && !S.voice.muted); }
+    if ($("mpMic2")) { $("mpMic2").textContent = S.voice.on ? (S.voice.muted ? "MUTED" : "MIC") : "MIC"; $("mpMic2").classList.toggle("on", S.voice.on && !S.voice.muted); }
   }
   function toggleMute() {
     if (!S.voice.on) return toggleVoice();
@@ -399,66 +441,90 @@ const Mp = (() => {
     }, true);
   }
 
-  // ---------- UI (chunky pop style: dark night sky, thick outlines, heavy shadows) ----------
+  // ---------- UI: the game's own look ----------
+  // Black panels inside the game frame, Share Tech Mono, white lines, grey buttons that
+  // turn orange when picked (same as the Settings panel). Sizes use --u = 1 game pixel.
   function buildUi() {
     if ($("mpLobby")) return;
+    const u = (n) => `calc(var(--u, 1px) * ${n})`;
     const css = document.createElement("style");
     css.textContent = `
-      .mpOv{position:fixed;inset:0;z-index:50;display:none;align-items:center;justify-content:center;
-        background:radial-gradient(circle at 30% 20%,#2b1a5e,#0b0820 70%);font-family:system-ui,sans-serif;color:#fff}
-      .mpCard{background:#1b1233;border:5px solid #0a0618;border-radius:22px;box-shadow:0 10px 0 #0a0618,0 18px 30px #000a;
-        padding:22px 26px;width:min(92vw,420px);display:flex;flex-direction:column;gap:12px;text-align:center}
-      .mpCard h2{margin:0;font-size:26px;color:#ffd23f;text-shadow:0 3px 0 #0a0618}
-      .mpB{font:800 16px system-ui;padding:12px;border:4px solid #0a0618;border-radius:14px;cursor:pointer;color:#0a0618;
-        background:#4cc9f0;box-shadow:0 5px 0 #0a0618}.mpB:active{transform:translateY(4px);box-shadow:0 1px 0 #0a0618}
-      .mpB.y{background:#ffd23f}.mpB.p{background:#ff6b9d}.mpB.g{background:#7bed9f}
-      .mpCard input{font:800 22px system-ui;text-align:center;letter-spacing:6px;text-transform:uppercase;padding:10px;
-        border:4px solid #0a0618;border-radius:14px;background:#2a1d4d;color:#fff}
-      .mpP{background:#2a1d4d;border:3px solid #0a0618;border-radius:12px;padding:8px;font-weight:700}
-      #mpCodeShow{font:900 38px system-ui;letter-spacing:8px;color:#4cc9f0;text-shadow:0 4px 0 #0a0618}
-      #mpMsg{color:#ff6b9d;min-height:18px;font-size:13px}
-      #mpNightRow{align-items:center;justify-content:center;gap:12px;font-weight:800}
-      #mpNightRow .mpB{padding:4px 14px}#mpNightNum{font:900 26px system-ui;color:#ffd23f;min-width:26px}
-      /* chat: a small button on the right edge so it never covers the mask / camera bars */
-      #mpChatBtn{position:fixed;right:8px;top:40%;z-index:60;display:none;border:4px solid #0a0618;border-radius:14px;background:#ffd23f;
-        box-shadow:0 4px 0 #0a0618;font:800 14px system-ui;padding:6px 10px;cursor:pointer}
-      #mpFloat{position:fixed;right:8px;top:calc(40% + 48px);z-index:60;width:min(260px,50vw);display:flex;flex-direction:column;gap:3px;
-        pointer-events:none;font:12px system-ui;color:#fff}
-      #mpFloat .mpLine,#mpLog .mpLine{background:#1b1233dd;border:2px solid #0a0618;border-radius:10px;padding:3px 7px}
-      #mpChatPanel{position:fixed;right:8px;top:calc(40% + 48px);z-index:61;width:min(280px,70vw);display:none;flex-direction:column;gap:5px;
-        background:#1b1233;border:4px solid #0a0618;border-radius:16px;box-shadow:0 6px 0 #0a0618;padding:8px;font:12px system-ui;color:#fff}
-      #mpLog{max-height:140px;overflow:auto;display:flex;flex-direction:column;gap:3px}
-      #mpChatPanel .row{display:flex;gap:4px}
-      #mpInput{flex:1;min-width:0;border:3px solid #0a0618;border-radius:10px;padding:6px;background:#2a1d4d;color:#fff;font:13px system-ui}
-      #mpChatPanel button{border:3px solid #0a0618;border-radius:10px;background:#4cc9f0;font-weight:800;cursor:pointer;padding:3px 8px}`;
+      .mpOv{position:absolute;inset:0;z-index:6;display:none;flex-direction:column;align-items:center;justify-content:center;gap:${u(9)};
+        background:#000;color:#fff;font-family:"Share Tech Mono",monospace;font-size:${u(13)};animation:mpFade .35s;user-select:none}
+      @keyframes mpFade{from{opacity:0}}
+      .mpOv h2{font-size:${u(22)};font-weight:normal}
+      .mpVcr{position:absolute;left:${u(14)};top:${u(12)};font-family:"VCR OSD Mono","Share Tech Mono",monospace;font-size:${u(13)};color:#f7931e;letter-spacing:.1em}
+      .mpVcr i{font-style:normal;color:#ff2a3c;animation:mpRec 1s steps(2) infinite}
+      @keyframes mpRec{50%{opacity:0}}
+      .mpB{font-family:"Sans Serif",sans-serif;font-size:${u(15)};color:#fff;background:#666;border:${u(2)} solid #666;padding:${u(4)} ${u(22)};cursor:pointer;min-width:${u(150)}}
+      .mpB:hover{border-color:#fff;background:#777}
+      .mpB:active{transform:translateY(${u(1)})}
+      .mpB.on{background:#f7931e;border-color:#f7931e}.mpB.on:hover{border-color:#fff}
+      .mpB.small{min-width:0;padding:${u(2)} ${u(10)};font-size:${u(12)}}
+      .mpCol{display:flex;flex-direction:column;align-items:center;gap:${u(8)}}
+      .mpDim{color:#8a8a99;font-size:${u(10)};letter-spacing:.12em}
+      .mpOv input{font-family:"Share Tech Mono",monospace;font-size:${u(18)};text-align:center;letter-spacing:.35em;text-transform:uppercase;
+        width:${u(150)};padding:${u(4)};background:#111;color:#fff;border:${u(2)} solid #fff;outline:none}
+      .mpOv input:focus{border-color:#f7931e}
+      #mpMsg{color:#ff2a3c;font-size:${u(10)};min-height:${u(12)};max-width:${u(340)};text-align:center;line-height:1.4}
+      #mpCodeShow{font-family:"VCR OSD Mono","Share Tech Mono",monospace;font-size:${u(38)};letter-spacing:.3em;padding-left:.3em}
+      #mpPlayers{display:flex;flex-direction:column;gap:${u(5)};width:${u(250)}}
+      .mpP{display:flex;justify-content:space-between;border:${u(2)} solid #fff;padding:${u(3)} ${u(9)}}
+      .mpTag{color:#f7931e}
+      #mpNightRow{display:none;align-items:center;gap:${u(12)}}
+      #mpNightNum{display:inline-block;min-width:${u(18)};text-align:center;color:#f7931e}
+      #mpWait{color:#8a8a99;font-size:${u(10)}}
+      /* chat: a small button at the right edge, so it never covers the mask / camera bars */
+      #mpChatBtn{position:absolute;right:${u(6)};top:38%;z-index:5;display:none;font-family:"Share Tech Mono",monospace;font-size:${u(9)};
+        color:#fff;background:#000;border:${u(2)} solid #fff;padding:${u(2)} ${u(7)};cursor:pointer}
+      #mpChatBtn:hover{background:#222}
+      #mpFloat{position:absolute;right:${u(6)};top:calc(38% + ${u(24)});z-index:5;width:${u(190)};display:flex;flex-direction:column;gap:${u(2)};pointer-events:none;
+        font-family:"Share Tech Mono",monospace;font-size:${u(9)}}
+      #mpFloat .mpLine,#mpLog .mpLine{background:rgba(0,0,0,.72);border-left:${u(2)} solid #f7931e;padding:${u(1)} ${u(5)};text-shadow:1px 1px 0 #000}
+      #mpChatPanel{position:absolute;right:${u(6)};top:calc(38% + ${u(24)});z-index:5;width:${u(210)};display:none;flex-direction:column;gap:${u(4)};
+        background:#000;border:${u(2)} solid #fff;padding:${u(5)};font-family:"Share Tech Mono",monospace;font-size:${u(9)}}
+      #mpLog{max-height:${u(110)};overflow:auto;display:flex;flex-direction:column;gap:${u(2)}}
+      #mpChatPanel .row{display:flex;gap:${u(3)}}
+      #mpChatPanel input{flex:1;min-width:0;font-family:inherit;font-size:${u(10)};text-align:left;letter-spacing:0;text-transform:none;width:auto;
+        background:#111;color:#fff;border:${u(2)} solid #fff;padding:${u(3)};outline:none}
+      #mpChatPanel input:focus{border-color:#f7931e}
+      #mpChatPanel button{font-family:inherit;font-size:${u(9)};color:#fff;background:#666;border:${u(2)} solid #666;padding:${u(2)} ${u(6)};cursor:pointer}
+      #mpChatPanel button:hover{border-color:#fff}#mpChatPanel button.on{background:#f7931e;border-color:#f7931e}`;
     document.head.appendChild(css);
     const wrap = document.createElement("div");
     wrap.innerHTML = `
-      <div id="mpLobby" class="mpOv"><div class="mpCard">
+      <div id="mpLobby" class="mpOv">
+        <div class="mpVcr">PLAY &#9654; <i>&#9679;</i></div>
         <h2>MULTIPLAYER</h2>
-        <button class="mpB y" id="mpMake">CREATE LOBBY</button>
-        <div>or join a friend</div>
-        <input id="mpCode" maxlength="5" placeholder="CODE">
-        <button class="mpB g" id="mpJoin">JOIN</button>
+        <div id="mpActions" class="mpCol">
+          <button class="mpB on" id="mpMake">CREATE LOBBY</button>
+          <div class="mpDim">OR JOIN A FRIEND</div>
+          <input id="mpCode" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false">
+          <button class="mpB" id="mpJoin">JOIN</button>
+        </div>
         <div id="mpMsg"></div>
-        <button class="mpB p" id="mpBack">BACK</button>
-      </div></div>
-      <div id="mpRoom" class="mpOv"><div class="mpCard">
-        <h2>LOBBY</h2><div id="mpCodeShow"></div>
-        <div id="mpPlayers" style="display:flex;flex-direction:column;gap:6px"></div>
-        <div id="mpNightRow" style="display:none"><button class="mpB" id="mpNM">-</button>NIGHT <span id="mpNightNum">1</span><button class="mpB" id="mpNP">+</button></div>
-        <button class="mpB y" id="mpStart">START NIGHT</button>
+        <button class="mpB" id="mpBack">BACK</button>
+      </div>
+      <div id="mpRoom" class="mpOv">
+        <div class="mpVcr">PLAY &#9654; <i>&#9679;</i></div>
+        <div class="mpDim">LOBBY CODE</div>
+        <div id="mpCodeShow"></div>
+        <div id="mpPlayers"></div>
+        <div id="mpNightRow"><button class="mpB small" id="mpNM">-</button><span>NIGHT <span id="mpNightNum">1</span></span><button class="mpB small" id="mpNP">+</button></div>
+        <button class="mpB on" id="mpStart">START NIGHT</button>
         <div id="mpWait"></div>
-        <button class="mpB" id="mpMic">🎙 JOIN VOICE</button>
-        <button class="mpB p" id="mpLeave">LEAVE</button>
-      </div></div>
-      <button id="mpChatBtn">💬</button>
+        <button class="mpB" id="mpMic">JOIN VOICE</button>
+        <button class="mpB" id="mpLeave">LEAVE</button>
+      </div>
+      <button id="mpChatBtn">CHAT</button>
       <div id="mpFloat"></div>
       <div id="mpChatPanel"><div id="mpLog"></div>
-        <div class="row"><input id="mpInput" maxlength="200" placeholder="chat..."><button id="mpSend">SEND</button><button id="mpMic2">🎙</button></div></div>`;
-    document.body.appendChild(wrap);
+        <div class="row"><input id="mpInput" maxlength="200" placeholder="say something..." autocomplete="off"><button id="mpSend">SEND</button><button id="mpMic2">MIC</button></div></div>`;
+    // inside the game frame, so it has the game's size and --u
+    const host = document.getElementById("frame") || document.body;
+    while (wrap.firstChild) host.appendChild(wrap.firstChild);
     $("mpMake").onclick = create; $("mpJoin").onclick = join;
-    $("mpBack").onclick = () => ($("mpLobby").style.display = "none");
+    $("mpBack").onclick = () => { $("mpLobby").style.display = "none"; syncMuffle(); };
     $("mpLeave").onclick = leave; $("mpSend").onclick = sendChat;
     $("mpMic").onclick = toggleMute; $("mpMic2").onclick = toggleMute;
     $("mpChatBtn").onclick = () => { const p = $("mpChatPanel"); p.style.display = p.style.display === "flex" ? "none" : "flex"; if (p.style.display === "flex") $("mpInput").focus(); };
