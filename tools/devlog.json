@@ -751,5 +751,13 @@
    2
   ],
   "text": "LIGHT MODE for slower computers: it turns on by itself on weak PCs and after a crash. Add ?lite=1 (light), ?lite=2 (lightest) or ?lite=0 (off) to the page address to pick it yourself."
+ },
+ {
+  "date": "2026-12-22",
+  "tapes": [
+   1,
+   2
+  ],
+  "text": "Multiplayer: spectate and revive when caught, several lights at once, profile pictures that show who is talking."
  }
 ]
