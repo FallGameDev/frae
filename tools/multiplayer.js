@@ -539,5 +539,163 @@ const Mp = (() => {
     };
   }
 
+  // ================= spectate, revive, profile pictures =================
+  const REVIVE_COST = 500;               // must match supabase/revive.sql
+  let dead = false, revived = false, watching = null, killAt = -1e9, frameAt = 0, meter = null;
+  const frames = new Map(), heard = new Map();
+  let myPfp = ""; try { myPfp = localStorage.getItem("frae-pfp") || ""; } catch (e) {}
+  const face = (img) => /^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/=]+$/.test(img || "") ? `<img src="${img}">` : `<img src="${DEFAULT_PFP}">`;
+
+  function ui() {
+    if ($("mpSpec") || !$("frame")) return;
+    const u = (n) => `calc(var(--u,1px)*${n})`, st = document.createElement("style");
+    st.textContent = `
+    #mpSpec{position:absolute;inset:0;z-index:4;display:none;flex-direction:column;align-items:center;justify-content:center;gap:${u(6)};background:#000;color:#fff;font:${u(13)} "VCR OSD Mono","Share Tech Mono",monospace}
+    #mpView{width:${u(360)};aspect-ratio:4/3;object-fit:contain;border:${u(2)} solid #fff}
+    #mpSpec button{font:inherit;color:#fff;background:#666;border:${u(2)} solid #666;padding:${u(3)} ${u(10)};cursor:pointer}
+    #mpSpec button:hover{border-color:#fff}
+    #mpVoices{position:absolute;left:${u(6)};top:30%;z-index:7;pointer-events:none;color:#fff;font:${u(10)} "Share Tech Mono",monospace}
+    #mpVoices div{display:flex;align-items:center;gap:${u(4)};background:#000;border:${u(2)} solid #fff;padding:${u(2)};margin-bottom:${u(3)}}
+    #mpVoices .talk{border-color:#f7931e}
+    #mpVoices img,#mpVoices em{width:${u(18)};height:${u(18)};font-style:normal;text-align:center;background:#f7931e}`;
+    document.head.appendChild(st);
+    const box = document.createElement("div");
+    box.innerHTML = `<div id="mpSpec"><div id="mpWho"></div><img id="mpView" alt=""><div><button id="mpNext">NEXT PLAYER</button> <button id="mpRevive">REVIVE (${REVIVE_COST} XP)</button></div><div id="mpNote"></div></div><div id="mpVoices"></div>`;
+    while (box.firstChild) $("frame").appendChild(box.firstChild);
+    $("mpNext").onclick = () => { const a = alive(); watching = a[(a.indexOf(watching) + 1) % a.length]; showView(); };
+    $("mpRevive").onclick = revive;
+  }
+  const alive = () => [...S.peers.values()].filter((p) => p.night && !p.dead).map((p) => p.id);
+  function showView() {
+    if (!dead) return;
+    const a = alive(); if (!a.includes(watching)) watching = a[0];
+    const p = S.peers.get(watching);
+    $("mpWho").textContent = p ? "WATCHING " + p.name : "WAITING...";
+    if (frames.get(watching)) $("mpView").src = frames.get(watching);
+  }
+  function setDead(v) {
+    dead = v; ui();
+    if ($("mpSpec")) { $("mpSpec").style.display = v ? "flex" : "none"; $("mpRevive").style.display = revived ? "none" : ""; $("mpNote").textContent = ""; }
+    send("life", { dead: v }); showView();
+  }
+  async function revive() {
+    if (!dead || revived) return;
+    revived = true;                                   // blocks double clicks
+    try {
+      const me = await account(); S.token = me.token;
+      await rest("rpc/mp_revive", { method: "POST", body: "{}" });
+      setDead(false);
+    } catch (e) { revived = false; $("mpNote").textContent = "NOT ENOUGH XP (OR revive.sql HAS NOT BEEN RUN)"; }
+  }
+  // The game calls this when someone gets caught. true = the round goes on.
+  api.kill = (who) => {
+    if (!S.code) return false;
+    if (now() - killAt < 6000) return true;           // one attack = one victim
+    const ids = [...(dead ? [] : [S.me.id]), ...alive()];
+    if (ids.length <= 1) return false;                // last one standing: normal game over
+    killAt = now();
+    const bare = ids.filter((id) => !(id === S.me.id ? S.my.mask : S.peers.get(id).mask));
+    const pool = bare.length ? bare : ids;
+    const victim = isHost() ? pool[Math.random() * pool.length | 0] : S.me.id;
+    if (victim === S.me.id) setDead(true); else send("ev", { name: "die", to: victim });
+    return true;
+  };
+  api.die = () => { if (!dead) setDead(true); };
+  api.endRound = () => { if (dead) setDead(false); };
+  Object.defineProperty(api, "dead", { get: () => dead });
+
+  const baseMsg = onMsg;
+  onMsg = (type, d) => {
+    if (type === "start") { revived = false; api.endRound(); for (const p of S.peers.values()) p.dead = false; }
+    const fresh = !S.peers.has(d.from);   // first message from this player
+    baseMsg(type, d);
+    const p = S.peers.get(d.from); if (!p) return;
+    if (type === "hello" || fresh) send("pfp", { img: myPfp });   // swap pictures both ways
+    if (type === "hello" || type === "pfp") p.pfp = d.img || p.pfp;
+    if (type === "life") { p.dead = !!d.dead; showView(); }
+    if (type === "frame") { frames.set(d.from, d.img); if (d.from === watching) showView(); }
+  };
+
+  const baseReset = api.reset, baseTick = api.tick;
+  api.reset = () => { api.endRound(); baseReset(); };
+  api.tick = () => {
+    baseTick(); ui();
+    // only send my screen while somebody is spectating (3 small pictures a second)
+    if (!S.code || dead || !S.my.night || now() - frameAt < 330 || ![...S.peers.values()].some((p) => p.dead)) return;
+    frameAt = now();
+    const src = document.querySelector("#frame canvas"); if (!src) return;
+    const c = document.createElement("canvas"); c.width = 320; c.height = Math.round(320 * src.height / src.width);
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    send("frame", { img: c.toDataURL("image/jpeg", 0.5) });
+  };
+
+  // ---------- who is talking ----------
+  function loud(id, stream) {
+    if (!stream || !Sound.ctx) return 0;
+    let h = heard.get(id);
+    if (!h || h.stream !== stream) { const an = Sound.ctx.createAnalyser(); an.fftSize = 256; Sound.ctx.createMediaStreamSource(stream).connect(an); h = { stream, an, buf: new Uint8Array(256) }; heard.set(id, h); }
+    h.an.getByteTimeDomainData(h.buf);
+    // average loudness (0 to 1), turned into 0 to 4 waves. Change these numbers to tune it.
+    const vol = Math.sqrt(h.buf.reduce((a, v) => a + ((v - 128) / 128) ** 2, 0) / h.buf.length);
+    //      quiet         room voice    raised voice  rec center kid
+    return [0.015, 0.06, 0.14, 0.28].filter((min) => vol > min).length;
+  }
+  // speaker icon: one wave per loudness level
+  const speaker = (level) => `<svg viewBox="0 0 30 20" style="width:calc(var(--u,1px)*18);height:calc(var(--u,1px)*12)" fill="none" stroke="#f7931e" stroke-width="2" stroke-linecap="round">
+    <path d="M1 7h4l5-5v16l-5-5H1z" fill="#fff" stroke="none"/>
+    ${["M13 7q3 3 0 6", "M17 5q5 5 0 10", "M21 3q7 7 0 14", "M25 1q9 9 0 18"].slice(0, level).map((d) => `<path d="${d}"/>`).join("")}</svg>`;
+
+  setInterval(() => {
+    const el = $("mpVoices"); if (!el) return;
+    el.innerHTML = !S.code ? "" : [S.me, ...S.peers.values()].map((p) => {
+      const mine = p.id === S.me.id;
+      const talk = mine ? (S.voice.muted ? 0 : loud(p.id, S.voice.stream)) : loud(p.id, S.voice.audios.get(p.id)?.srcObject);
+      return `<div class="${talk ? "talk" : ""}">${face(mine ? myPfp : p.pfp)}<span>${esc(p.name)}${p.dead || (mine && dead) ? " (dead)" : ""} ${talk ? speaker(talk) : ""}</span></div>`;
+    }).join("");
+  }, 150);
+
+  // ---------- pick a profile picture in the lobby ----------
+  const baseRoom = refreshRoom;
+  refreshRoom = () => {
+    baseRoom(); if ($("mpPfp") || !$("mpMic")) return;
+    const b = document.createElement("button"); b.id = "mpPfp"; b.className = "mpB"; b.textContent = "PICK PICTURE";
+    const f = document.createElement("input"); f.type = "file"; f.accept = "image/*";
+    b.onclick = () => f.click();
+    f.onchange = async () => {
+      const bmp = await createImageBitmap(f.files[0]), c = document.createElement("canvas"), s = Math.min(bmp.width, bmp.height);
+      c.width = c.height = 48; c.getContext("2d").drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 48, 48);
+      myPfp = c.toDataURL("image/jpeg", 0.8); try { localStorage.setItem("frae-pfp", myPfp); } catch (e) {}
+      send("pfp", { img: myPfp });
+      // also save it on the account (profiles.pfp, see supabase/pfp.sql)
+      try { const me = await account(); S.token = me.token; await rest("profiles?id=eq." + me.id, { method: "PATCH", body: JSON.stringify({ pfp: myPfp }) }); }
+      catch (e) { chatLine("", "Picture saved on this device only (run pfp.sql)."); }
+    };
+    $("mpMic").after(b);
+  };
+
+  // opening the multiplayer menu loads the picture saved on the account
+  const baseLobby = api.openLobby;
+  api.openLobby = async () => {
+    await baseLobby();
+    try {
+      const me = await account(); if (!me) return;
+      const rows = await rest("profiles?id=eq." + me.id + "&select=pfp");
+      // a different account on this device must not keep the last player's picture
+      myPfp = rows[0]?.pfp || "";
+      if (S.code) send("pfp", { img: myPfp });
+    } catch (e) { /* no pfp column yet: keep the one on this device */ }
+  };
+
+  // mask banner in the game's VHS style
+  api.drawBanner = (ctx, w) => {
+    const names = api.maskedNames(); if (!names.length) return;
+    const t = names.join(" + ").toUpperCase() + (names.length > 1 ? " HAVE" : " HAS") + " THE MASK ON";
+    ctx.save(); ctx.font = '11px "VCR OSD Mono", "Share Tech Mono", monospace'; ctx.textAlign = "center";
+    const bw = ctx.measureText(t).width + 18;
+    ctx.fillStyle = "#000"; ctx.fillRect(w / 2 - bw / 2, 6, bw, 19);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(w / 2 - bw / 2, 6, bw, 19);
+    ctx.fillStyle = "#f7931e"; ctx.fillText(t, w / 2, 20); ctx.restore();
+  };
+
   return api;
 })();
