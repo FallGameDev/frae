@@ -973,6 +973,164 @@ const Mp = (() => {
     };
   }
 
+  // ================= spectate, revive, profile pictures =================
+  const REVIVE_COST = 500;               // must match supabase/revive.sql
+  let dead = false, revived = false, watching = null, killAt = -1e9, frameAt = 0, meter = null;
+  const frames = new Map(), heard = new Map();
+  let myPfp = ""; try { myPfp = localStorage.getItem("frae-pfp") || ""; } catch (e) {}
+  const face = (img) => /^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/=]+$/.test(img || "") ? `<img src="${img}">` : `<img src="${DEFAULT_PFP}">`;
+
+  function ui() {
+    if ($("mpSpec") || !$("frame")) return;
+    const u = (n) => `calc(var(--u,1px)*${n})`, st = document.createElement("style");
+    st.textContent = `
+    #mpSpec{position:absolute;inset:0;z-index:4;display:none;flex-direction:column;align-items:center;justify-content:center;gap:${u(6)};background:#000;color:#fff;font:${u(13)} "VCR OSD Mono","Share Tech Mono",monospace}
+    #mpView{width:${u(360)};aspect-ratio:4/3;object-fit:contain;border:${u(2)} solid #fff}
+    #mpSpec button{font:inherit;color:#fff;background:#666;border:${u(2)} solid #666;padding:${u(3)} ${u(10)};cursor:pointer}
+    #mpSpec button:hover{border-color:#fff}
+    #mpVoices{position:absolute;left:${u(6)};top:30%;z-index:7;pointer-events:none;color:#fff;font:${u(10)} "Share Tech Mono",monospace}
+    #mpVoices div{display:flex;align-items:center;gap:${u(4)};background:#000;border:${u(2)} solid #fff;padding:${u(2)};margin-bottom:${u(3)}}
+    #mpVoices .talk{border-color:#f7931e}
+    #mpVoices img,#mpVoices em{width:${u(18)};height:${u(18)};font-style:normal;text-align:center;background:#f7931e}`;
+    document.head.appendChild(st);
+    const box = document.createElement("div");
+    box.innerHTML = `<div id="mpSpec"><div id="mpWho"></div><img id="mpView" alt=""><div><button id="mpNext">NEXT PLAYER</button> <button id="mpRevive">REVIVE (${REVIVE_COST} XP)</button></div><div id="mpNote"></div></div><div id="mpVoices"></div>`;
+    while (box.firstChild) $("frame").appendChild(box.firstChild);
+    $("mpNext").onclick = () => { const a = alive(); watching = a[(a.indexOf(watching) + 1) % a.length]; showView(); };
+    $("mpRevive").onclick = revive;
+  }
+  const alive = () => [...S.peers.values()].filter((p) => p.night && !p.dead).map((p) => p.id);
+  function showView() {
+    if (!dead) return;
+    const a = alive(); if (!a.includes(watching)) watching = a[0];
+    const p = S.peers.get(watching);
+    $("mpWho").textContent = p ? "WATCHING " + p.name : "WAITING...";
+    if (frames.get(watching)) $("mpView").src = frames.get(watching);
+  }
+  function setDead(v) {
+    dead = v; ui();
+    if ($("mpSpec")) { $("mpSpec").style.display = v ? "flex" : "none"; $("mpRevive").style.display = revived ? "none" : ""; $("mpNote").textContent = ""; }
+    send("life", { dead: v }); showView();
+  }
+  async function revive() {
+    if (!dead || revived) return;
+    revived = true;                                   // blocks double clicks
+    try {
+      const me = await account(); S.token = me.token;
+      await rest("rpc/mp_revive", { method: "POST", body: "{}" });
+      setDead(false);
+    } catch (e) { revived = false; $("mpNote").textContent = "NOT ENOUGH XP (OR revive.sql HAS NOT BEEN RUN)"; }
+  }
+  // The game calls this when someone gets caught. true = the round goes on.
+  api.kill = (who) => {
+    if (!S.code) return false;
+    if (now() - killAt < 6000) return true;           // one attack = one victim
+    const ids = [...(dead ? [] : [S.me.id]), ...alive()];
+    if (ids.length <= 1) return false;                // last one standing: normal game over
+    killAt = now();
+    const bare = ids.filter((id) => !(id === S.me.id ? S.my.mask : S.peers.get(id).mask));
+    const pool = bare.length ? bare : ids;
+    const victim = isHost() ? pool[Math.random() * pool.length | 0] : S.me.id;
+    if (victim === S.me.id) setDead(true); else send("ev", { name: "die", to: victim });
+    return true;
+  };
+  api.die = () => { if (!dead) setDead(true); };
+  api.endRound = () => { if (dead) setDead(false); };
+  Object.defineProperty(api, "dead", { get: () => dead });
+
+  const baseMsg = onMsg;
+  onMsg = (type, d) => {
+    if (type === "start") { revived = false; api.endRound(); for (const p of S.peers.values()) p.dead = false; }
+    const fresh = !S.peers.has(d.from);   // first message from this player
+    baseMsg(type, d);
+    const p = S.peers.get(d.from); if (!p) return;
+    if (type === "hello" || fresh) send("pfp", { img: myPfp });   // swap pictures both ways
+    if (type === "hello" || type === "pfp") p.pfp = d.img || p.pfp;
+    if (type === "life") { p.dead = !!d.dead; showView(); }
+    if (type === "frame") { frames.set(d.from, d.img); if (d.from === watching) showView(); }
+  };
+
+  const baseReset = api.reset, baseTick = api.tick;
+  api.reset = () => { api.endRound(); baseReset(); };
+  api.tick = () => {
+    baseTick(); ui();
+    // only send my screen while somebody is spectating (3 small pictures a second)
+    if (!S.code || dead || !S.my.night || now() - frameAt < 330 || ![...S.peers.values()].some((p) => p.dead)) return;
+    frameAt = now();
+    const src = document.querySelector("#frame canvas"); if (!src) return;
+    const c = document.createElement("canvas"); c.width = 320; c.height = Math.round(320 * src.height / src.width);
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    send("frame", { img: c.toDataURL("image/jpeg", 0.5) });
+  };
+
+  // ---------- who is talking ----------
+  function loud(id, stream) {
+    if (!stream || !Sound.ctx) return 0;
+    let h = heard.get(id);
+    if (!h || h.stream !== stream) { const an = Sound.ctx.createAnalyser(); an.fftSize = 256; Sound.ctx.createMediaStreamSource(stream).connect(an); h = { stream, an, buf: new Uint8Array(256) }; heard.set(id, h); }
+    h.an.getByteTimeDomainData(h.buf);
+    // average loudness (0 to 1), turned into 0 to 4 waves. Change these numbers to tune it.
+    const vol = Math.sqrt(h.buf.reduce((a, v) => a + ((v - 128) / 128) ** 2, 0) / h.buf.length);
+    //      quiet         room voice    raised voice  rec center kid
+    return [0.015, 0.06, 0.14, 0.28].filter((min) => vol > min).length;
+  }
+  // speaker icon: one wave per loudness level
+  const speaker = (level) => `<svg viewBox="0 0 30 20" style="width:calc(var(--u,1px)*18);height:calc(var(--u,1px)*12)" fill="none" stroke="#f7931e" stroke-width="2" stroke-linecap="round">
+    <path d="M1 7h4l5-5v16l-5-5H1z" fill="#fff" stroke="none"/>
+    ${["M13 7q3 3 0 6", "M17 5q5 5 0 10", "M21 3q7 7 0 14", "M25 1q9 9 0 18"].slice(0, level).map((d) => `<path d="${d}"/>`).join("")}</svg>`;
+
+  setInterval(() => {
+    const el = $("mpVoices"); if (!el) return;
+    el.innerHTML = !S.code ? "" : [S.me, ...S.peers.values()].map((p) => {
+      const mine = p.id === S.me.id;
+      const talk = mine ? (S.voice.muted ? 0 : loud(p.id, S.voice.stream)) : loud(p.id, S.voice.audios.get(p.id)?.srcObject);
+      return `<div class="${talk ? "talk" : ""}">${face(mine ? myPfp : p.pfp)}<span>${esc(p.name)}${p.dead || (mine && dead) ? " (dead)" : ""} ${talk ? speaker(talk) : ""}</span></div>`;
+    }).join("");
+  }, 150);
+
+  // ---------- pick a profile picture in the lobby ----------
+  const baseRoom = refreshRoom;
+  refreshRoom = () => {
+    baseRoom(); if ($("mpPfp") || !$("mpMic")) return;
+    const b = document.createElement("button"); b.id = "mpPfp"; b.className = "mpB"; b.textContent = "PICK PICTURE";
+    const f = document.createElement("input"); f.type = "file"; f.accept = "image/*";
+    b.onclick = () => f.click();
+    f.onchange = async () => {
+      const bmp = await createImageBitmap(f.files[0]), c = document.createElement("canvas"), s = Math.min(bmp.width, bmp.height);
+      c.width = c.height = 48; c.getContext("2d").drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 48, 48);
+      myPfp = c.toDataURL("image/jpeg", 0.8); try { localStorage.setItem("frae-pfp", myPfp); } catch (e) {}
+      send("pfp", { img: myPfp });
+      // also save it on the account (profiles.pfp, see supabase/pfp.sql)
+      try { const me = await account(); S.token = me.token; await rest("profiles?id=eq." + me.id, { method: "PATCH", body: JSON.stringify({ pfp: myPfp }) }); }
+      catch (e) { chatLine("", "Picture saved on this device only (run pfp.sql)."); }
+    };
+    $("mpMic").after(b);
+  };
+
+  // opening the multiplayer menu loads the picture saved on the account
+  const baseLobby = api.openLobby;
+  api.openLobby = async () => {
+    await baseLobby();
+    try {
+      const me = await account(); if (!me) return;
+      const rows = await rest("profiles?id=eq." + me.id + "&select=pfp");
+      // a different account on this device must not keep the last player's picture
+      myPfp = rows[0]?.pfp || "";
+      if (S.code) send("pfp", { img: myPfp });
+    } catch (e) { /* no pfp column yet: keep the one on this device */ }
+  };
+
+  // mask banner in the game's VHS style
+  api.drawBanner = (ctx, w) => {
+    const names = api.maskedNames(); if (!names.length) return;
+    const t = names.join(" + ").toUpperCase() + (names.length > 1 ? " HAVE" : " HAS") + " THE MASK ON";
+    ctx.save(); ctx.font = '11px "VCR OSD Mono", "Share Tech Mono", monospace'; ctx.textAlign = "center";
+    const bw = ctx.measureText(t).width + 18;
+    ctx.fillStyle = "#000"; ctx.fillRect(w / 2 - bw / 2, 6, bw, 19);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(w / 2 - bw / 2, 6, bw, 19);
+    ctx.fillStyle = "#f7931e"; ctx.fillText(t, w / 2, 20); ctx.restore();
+  };
+
   return api;
 })();
 
@@ -1665,6 +1823,8 @@ async function storageText() {
 /* =====================================================================
    CLOUD: Supabase accounts (auth + database + storage, plain fetch)
    ===================================================================== */
+// profile picture for anyone who has not picked one (48x48 JPEG, same as the default in supabase/pfp.sql)
+const DEFAULT_PFP = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAwADADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD2euC1vx+1tqj29hZRzQwuUd5GILkHB246D3Oa7LWXni0i8ktgxnWBzGFGTu2nGK8J+vNfpWAw8Kt3PWx8tVm46I9e8PeLdO1SEtPJDYymXZHFJMCzcDnt3OK6Kvn+tOw17WbG3Nva6jcRxEEbN2QM+men4VvVy1N3psiNfuen6x4t0fS9QWynlkkkziQxLuEX+97+w5rXsLy2v7RLqzmWaF/usv8AnrXg5JJJJJJ5JPevWfhlC8XhOFm/5ayyOv0zj+lY4rCQo01JPUqnUcpWOmrh/iRomlwaVPq0VsI7t5UUsrEKcnk7ema7iuf8eXGlroE1pqN15JuBiLau99wOQQvoD1rlw05RqqxpNJxZ4/RSsAGIBDAHqO9W9HtIb6/jt572GzRiAZJc4/8A1/XAr6NtJXZxWubXgXw7aa+119qmniEGwjy8fMDnIOR7V6tawQ2ttHbwRiOKJQqKOgAql4f0ex0Wy+z2KkhzueRjlpD6k/4Vo189isQ609Nuh2U4cqINQuo7KwnvJc7IY2kYDuAM4rzzwzpdz4u1eXWdXfdbRuF8scBj1CD0UZ59a9IljjmieKVFeN1KsrDIIPUGorCztdPtlt7K3jghU5CIMDPrU0q3soPl+J9RyjzNX2PCZhtmdcYwxGPxq/4a01NX1qHT3laJZQ3zqM4IUnp+FO8UWRsvEV9bId6rMxUqM8N82Pwzitr4aWkqeLf30Lq0Nu7EHjaSABn8DXu1KtqLmuxyRj71maXgC8vNL8QXHhq/aRhk+UCchGXnj0Vl5/KvQKj8iD7R9o8mPztu3zNo3Y9M9cVJXgV6iqy5rWOyEeVWP//Z";
 const ACCOUNT_KEY = "frae-account";   // the signed in session on this device
 const SYNC_KEY = "frae-sync";         // { key: { local: ms of last local change, synced: ms of last sync } }
 
@@ -2507,7 +2667,7 @@ function friendlyError(msg) {
 }
 
 
-const DEVLOG = [{"date": "2026-10-16", "tapes": [2], "text": "Tape 2 is here: Fried Rice at Eddie's 2, a FNaF 2 style night."}, {"date": "2026-10-16", "tapes": [2], "text": "Rigged 3D models for Toy Eddy, Toy Weddy, Toy Cheddy and Toy Endo."}, {"date": "2026-10-16", "tapes": [1, 2], "text": "Both tapes are now plain web pages with the code inside."}, {"date": "2026-10-16", "tapes": [2], "text": "The toys are drawn from their 3D models."}, {"date": "2026-10-17", "tapes": [2], "text": "Characters are drawn live from the models folder, with less lag. Fred makes the phone calls."}, {"date": "2026-10-17", "tapes": [2], "text": "Fixed the stutter once characters start moving."}, {"date": "2026-10-17", "tapes": [2], "text": "Aidan's own office."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Smoother drawing. No static anywhere in Tape 2."}, {"date": "2026-10-17", "tapes": [2], "text": "Mods can add 3D models and 2D characters (models and characters folders)."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Mods have no limits: code, new pictures and sounds, any file, and no more 5 MB cap."}, {"date": "2026-10-17", "tapes": [2], "text": "Uploaded models follow the game's rig, and their looping animations play."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys have faces (calm, creepy and scary). Mangled Endo is now Meyg."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: a red star over each character's right eye, stronger the harder they are."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: the \"F*CK NO!\" preset, everyone on 20."}, {"date": "2026-10-17", "tapes": [2], "text": "GET READY minigame: the rainbow Endo runs, and the last run ends in a huge fire."}, {"date": "2026-10-17", "tapes": [2], "text": "After the GET READY run the title reads \"Eddies Riceria\" with the crying rainbow guy."}, {"date": "2026-10-17", "tapes": [2], "text": "New tab icon: the rainbow guy."}, {"date": "2026-10-17", "tapes": [2], "text": "The death minigame depends on who caught you (still 1 in 3)."}, {"date": "2026-10-17", "tapes": [2], "text": "The Eddy mask, and the withered cast is torn up and broken."}, {"date": "2026-10-17", "tapes": [2], "text": "Toy Weddy's new model."}, {"date": "2026-10-17", "tapes": [2], "text": "Aidan's new Puppet."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys breathe while they stand, and each toy has its own 3D jumpscare."}, {"date": "2026-10-17", "tapes": [2], "text": "No idle animation on the title screen and custom night portraits."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: < on 0 jumps to 20 and > on 20 jumps to 0 (not when held or spammed)."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys crawl in the vents and walk down the hall. Sharp close-up on the title screen."}, {"date": "2026-10-18", "tapes": [2], "text": "No static noise on the cameras or the flashlight. New fan sound with rain."}, {"date": "2026-10-18", "tapes": [2], "text": "No more vent light hum."}, {"date": "2026-10-18", "tapes": [2], "text": "Aidan's newspaper ad at the start of a new game."}, {"date": "2026-10-18", "tapes": [2], "text": "Cheddy takes Bonnie's spots and Weddy takes Chica's."}, {"date": "2026-10-18", "tapes": [2], "text": "Withered Endo no longer kills you right away: survive his stare minigame."}, {"date": "2026-10-18", "tapes": [2], "text": "Aidan's new mask."}, {"date": "2026-10-18", "tapes": [2], "text": "Toy Weddy takes her face plate off when she leaves the stage: a glitching black box covers her face."}, {"date": "2026-10-18", "tapes": [2], "text": "Balloon Boy is now the Peepeepoopoo Monster."}, {"date": "2026-10-18", "tapes": [2], "text": "Toy Weddy wears a shirt, and her chest wobbles with real physics."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "After every death: a VHS STOP screen and a guide on how to survive whoever got you."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "DOORS \"Self\" plays during the VHS guide."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "Devlog button in Settings: every update to the game."}, {"date": "2026-10-18", "tapes": [2], "text": "A warning screen when the game starts: sensitive content on or off. Off turns jumpscares off. It can skip itself on that save file."}, {"date": "2026-10-18", "tapes": [2], "text": "A new phone call on night 1."}, {"date": "2026-10-18", "tapes": [2], "text": "The Puppet's music box on CAM 11 plays a new song."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "New Settings button on the tape menu for every tape: brightness, picture quality, master/music/sound volume."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Parental settings (with an optional PIN): block mods, block jumpscares, story mode only, and chicken mode (10x easier, no achievements)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Accounts: sign in to keep your save files, settings and mods on any device."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Workshop! Settings > Mods > LOAD PACKED > WORKSHOP: browse and install mods other players published, no account needed."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "With an account you can publish your unpacked mods to the Workshop, edit them later, and mark them mature (hidden from the list, link only)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Mods are uploaded as one picture (the whole mod packed into its pixels) and turned back into the real files when loaded."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "PICK .ZIP also takes a mod image (.png), so a mod can be shared as a single picture."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "No more mod limit: mods are saved entirely in the browser's file storage (not the small 5 MB storage), so huge mods load fine. Old mods move over by themselves."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "The Mods screen shows how much room your browser gives mods."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "New Font setting (menu Settings > Visuals, and each tape's Settings): Original, Dyslexic (OpenDyslexic) and whoo hoo super mario on the ps4 (every word memified). It changes words only, never pictures."}, {"date": "2026-10-23", "tapes": [2], "text": "Tape 2: beating a night now shows a Windows XP pop-up that bounces around the screen like the Solitaire win. Hit its yay button (good luck) to skip it and get a secret achievement."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Demo until October 31 at 1 PM: Tape 1 has Night 1 and Dine In, and Tape 2 shows a countdown. Everything opens on release day."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Story Mode (Tape 0 on the menu): play every tape in order on one path, nights 1 to 5 then the 6th night and custom night. Beat nights to earn EXP and level up your account."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Shop in Story Mode: trade EXP for items that work in every night while signed in: Frying Pan, Stopwatch, Battery Pack, X-Ray Glasses, Bear Trap and Air Horn. Spending EXP never lowers your level."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Pause menu: press Esc (or the II button in the corner) during a night. Resume, Journal, Settings or Quit. The night also pauses itself when you switch tabs."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The Journal (in the pause menu): a help guide on the blue VHS screen with Entities, Mechanics, Items, Cameras and Summary chapters, with routes, how to stop each one, little camera maps and pixel icons."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The night goes a little faster while the cameras are up."}, {"date": "2026-10-24", "tapes": [2], "text": "Tape 2: the mask has an oxygen bar. Run out of air and the mask comes off for 15 seconds, everyone moves 1 or 2 steps closer, and the screen goes dark red while you catch your breath."}, {"date": "2026-10-24", "tapes": [2], "text": "Tape 2: the music box winds down a little faster while you wear the mask."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "New limited achievement: OG. Play between Oct 24 and Nov 10, 2026 to get it, plus a free 500 EXP on your account (once) if you are signed in."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "You can pause on the title screen and the custom night screen too. The pause button moved to the top right corner, and the pause menu has a new button that takes you back to the tape select menu (or the Story Mode hub)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The pause button is bigger and shows a real pause symbol."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The OG achievement is now a BONUS: you can still get it, but it no longer counts in your achievement total, so everyone can still reach 100%."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Fixed the tape select menu showing nothing after the last update."}, {"date": "2026-10-25", "tapes": [2], "text": "\"It's Me\" now unlocks only when you actually see Golden Eddie."}, {"date": "2026-10-25", "tapes": [2], "text": "Give Gifts, Give Life ends by itself after 45 seconds, so it can't get stuck."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "A click that changes the screen no longer also clicks something on the next screen."}, {"date": "2026-10-25", "tapes": [2], "text": "New custom night challenge: OMG!! IM TURNING TRANS!! (Meyg alone, on 41)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Cleaned out pictures and sounds the game never used, so the tapes download a little faster."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Small pictures are now packed into the game itself, so the tapes are made of far fewer files."}, {"date": "2026-10-31", "tapes": [2], "text": "Miggy the figurine now lives on your office desk. Every night he stands somewhere new, and his pose hints at who will be the busiest that night."}, {"date": "2026-10-31", "tapes": [2], "text": "Miggy is bigger now and wears his real outfit, hair, headphones and backpack."}, {"date": "2026-10-31", "tapes": [2], "text": "The office changes every night: plushies show up and move around, new posters, kids' drawings, sticky notes, papers on the floor, and the TVs show something different."}, {"date": "2026-10-31", "tapes": [2], "text": "Every plushie (custom night prizes, Prize Corner, the office) is now a real soft plush version of its character, with stitches and a tag."}, {"date": "2026-10-31", "tapes": [2], "text": "Plushies are chonkier, rounder and cuter (rosy cheeks), and the withered ones are whole again: well-loved plushies with patches instead of holes."}, {"date": "2026-10-31", "tapes": [2], "text": "The Puppet plushie is now Aidan's own drawing of it: minty ears, rainbow shirt."}, {"date": "2026-10-31", "tapes": [2], "text": "New phone calls for nights 1 to 5, from Miggy."}, {"date": "2026-10-31", "tapes": [2], "text": "Something is wrong with night 5's call."}, {"date": "2026-10-31", "tapes": [2], "text": "Phone calls are louder."}, {"date": "2026-10-31", "tapes": [2], "text": "For developers: type dev.debug in the browser console for a debugger panel (night, clock, battery, music box, oxygen, everyone's AI and spot). Using it turns achievements off on that save file."}, {"date": "2026-10-31", "tapes": [2], "text": "Add &skip=N to the page address (for example 2/?file=1&skip=5) to set that save file's Continue night."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "MULTIPLAYER! Press Multiplayer on the title screen (you need an account) to make a lobby or join one with a 5 letter code. Up to 4 players, with text chat and voice chat."}, {"date": "2026-12-20", "tapes": [2], "text": "Multiplayer: everybody's flashlight lights the hall, vents and cameras for the whole team. The screen says who has the mask on, and little guys show who is watching which camera. Everybody has to wear the mask when someone visits the office."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "LIGHT MODE for slower computers: it turns on by itself on weak PCs and after a crash. Add ?lite=1 (light), ?lite=2 (lightest) or ?lite=0 (off) to the page address to pick it yourself."}];
+const DEVLOG = [{"date": "2026-10-16", "tapes": [2], "text": "Tape 2 is here: Fried Rice at Eddie's 2, a FNaF 2 style night."}, {"date": "2026-10-16", "tapes": [2], "text": "Rigged 3D models for Toy Eddy, Toy Weddy, Toy Cheddy and Toy Endo."}, {"date": "2026-10-16", "tapes": [1, 2], "text": "Both tapes are now plain web pages with the code inside."}, {"date": "2026-10-16", "tapes": [2], "text": "The toys are drawn from their 3D models."}, {"date": "2026-10-17", "tapes": [2], "text": "Characters are drawn live from the models folder, with less lag. Fred makes the phone calls."}, {"date": "2026-10-17", "tapes": [2], "text": "Fixed the stutter once characters start moving."}, {"date": "2026-10-17", "tapes": [2], "text": "Aidan's own office."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Smoother drawing. No static anywhere in Tape 2."}, {"date": "2026-10-17", "tapes": [2], "text": "Mods can add 3D models and 2D characters (models and characters folders)."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Mods have no limits: code, new pictures and sounds, any file, and no more 5 MB cap."}, {"date": "2026-10-17", "tapes": [2], "text": "Uploaded models follow the game's rig, and their looping animations play."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys have faces (calm, creepy and scary). Mangled Endo is now Meyg."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: a red star over each character's right eye, stronger the harder they are."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: the \"F*CK NO!\" preset, everyone on 20."}, {"date": "2026-10-17", "tapes": [2], "text": "GET READY minigame: the rainbow Endo runs, and the last run ends in a huge fire."}, {"date": "2026-10-17", "tapes": [2], "text": "After the GET READY run the title reads \"Eddies Riceria\" with the crying rainbow guy."}, {"date": "2026-10-17", "tapes": [2], "text": "New tab icon: the rainbow guy."}, {"date": "2026-10-17", "tapes": [2], "text": "The death minigame depends on who caught you (still 1 in 3)."}, {"date": "2026-10-17", "tapes": [2], "text": "The Eddy mask, and the withered cast is torn up and broken."}, {"date": "2026-10-17", "tapes": [2], "text": "Toy Weddy's new model."}, {"date": "2026-10-17", "tapes": [2], "text": "Aidan's new Puppet."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys breathe while they stand, and each toy has its own 3D jumpscare."}, {"date": "2026-10-17", "tapes": [2], "text": "No idle animation on the title screen and custom night portraits."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: < on 0 jumps to 20 and > on 20 jumps to 0 (not when held or spammed)."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys crawl in the vents and walk down the hall. Sharp close-up on the title screen."}, {"date": "2026-10-18", "tapes": [2], "text": "No static noise on the cameras or the flashlight. New fan sound with rain."}, {"date": "2026-10-18", "tapes": [2], "text": "No more vent light hum."}, {"date": "2026-10-18", "tapes": [2], "text": "Aidan's newspaper ad at the start of a new game."}, {"date": "2026-10-18", "tapes": [2], "text": "Cheddy takes Bonnie's spots and Weddy takes Chica's."}, {"date": "2026-10-18", "tapes": [2], "text": "Withered Endo no longer kills you right away: survive his stare minigame."}, {"date": "2026-10-18", "tapes": [2], "text": "Aidan's new mask."}, {"date": "2026-10-18", "tapes": [2], "text": "Toy Weddy takes her face plate off when she leaves the stage: a glitching black box covers her face."}, {"date": "2026-10-18", "tapes": [2], "text": "Balloon Boy is now the Peepeepoopoo Monster."}, {"date": "2026-10-18", "tapes": [2], "text": "Toy Weddy wears a shirt, and her chest wobbles with real physics."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "After every death: a VHS STOP screen and a guide on how to survive whoever got you."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "DOORS \"Self\" plays during the VHS guide."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "Devlog button in Settings: every update to the game."}, {"date": "2026-10-18", "tapes": [2], "text": "A warning screen when the game starts: sensitive content on or off. Off turns jumpscares off. It can skip itself on that save file."}, {"date": "2026-10-18", "tapes": [2], "text": "A new phone call on night 1."}, {"date": "2026-10-18", "tapes": [2], "text": "The Puppet's music box on CAM 11 plays a new song."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "New Settings button on the tape menu for every tape: brightness, picture quality, master/music/sound volume."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Parental settings (with an optional PIN): block mods, block jumpscares, story mode only, and chicken mode (10x easier, no achievements)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Accounts: sign in to keep your save files, settings and mods on any device."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Workshop! Settings > Mods > LOAD PACKED > WORKSHOP: browse and install mods other players published, no account needed."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "With an account you can publish your unpacked mods to the Workshop, edit them later, and mark them mature (hidden from the list, link only)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Mods are uploaded as one picture (the whole mod packed into its pixels) and turned back into the real files when loaded."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "PICK .ZIP also takes a mod image (.png), so a mod can be shared as a single picture."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "No more mod limit: mods are saved entirely in the browser's file storage (not the small 5 MB storage), so huge mods load fine. Old mods move over by themselves."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "The Mods screen shows how much room your browser gives mods."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "New Font setting (menu Settings > Visuals, and each tape's Settings): Original, Dyslexic (OpenDyslexic) and whoo hoo super mario on the ps4 (every word memified). It changes words only, never pictures."}, {"date": "2026-10-23", "tapes": [2], "text": "Tape 2: beating a night now shows a Windows XP pop-up that bounces around the screen like the Solitaire win. Hit its yay button (good luck) to skip it and get a secret achievement."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Demo until October 31 at 1 PM: Tape 1 has Night 1 and Dine In, and Tape 2 shows a countdown. Everything opens on release day."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Story Mode (Tape 0 on the menu): play every tape in order on one path, nights 1 to 5 then the 6th night and custom night. Beat nights to earn EXP and level up your account."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Shop in Story Mode: trade EXP for items that work in every night while signed in: Frying Pan, Stopwatch, Battery Pack, X-Ray Glasses, Bear Trap and Air Horn. Spending EXP never lowers your level."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Pause menu: press Esc (or the II button in the corner) during a night. Resume, Journal, Settings or Quit. The night also pauses itself when you switch tabs."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The Journal (in the pause menu): a help guide on the blue VHS screen with Entities, Mechanics, Items, Cameras and Summary chapters, with routes, how to stop each one, little camera maps and pixel icons."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The night goes a little faster while the cameras are up."}, {"date": "2026-10-24", "tapes": [2], "text": "Tape 2: the mask has an oxygen bar. Run out of air and the mask comes off for 15 seconds, everyone moves 1 or 2 steps closer, and the screen goes dark red while you catch your breath."}, {"date": "2026-10-24", "tapes": [2], "text": "Tape 2: the music box winds down a little faster while you wear the mask."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "New limited achievement: OG. Play between Oct 24 and Nov 10, 2026 to get it, plus a free 500 EXP on your account (once) if you are signed in."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "You can pause on the title screen and the custom night screen too. The pause button moved to the top right corner, and the pause menu has a new button that takes you back to the tape select menu (or the Story Mode hub)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The pause button is bigger and shows a real pause symbol."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The OG achievement is now a BONUS: you can still get it, but it no longer counts in your achievement total, so everyone can still reach 100%."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Fixed the tape select menu showing nothing after the last update."}, {"date": "2026-10-25", "tapes": [2], "text": "\"It's Me\" now unlocks only when you actually see Golden Eddie."}, {"date": "2026-10-25", "tapes": [2], "text": "Give Gifts, Give Life ends by itself after 45 seconds, so it can't get stuck."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "A click that changes the screen no longer also clicks something on the next screen."}, {"date": "2026-10-25", "tapes": [2], "text": "New custom night challenge: OMG!! IM TURNING TRANS!! (Meyg alone, on 41)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Cleaned out pictures and sounds the game never used, so the tapes download a little faster."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Small pictures are now packed into the game itself, so the tapes are made of far fewer files."}, {"date": "2026-10-31", "tapes": [2], "text": "Miggy the figurine now lives on your office desk. Every night he stands somewhere new, and his pose hints at who will be the busiest that night."}, {"date": "2026-10-31", "tapes": [2], "text": "Miggy is bigger now and wears his real outfit, hair, headphones and backpack."}, {"date": "2026-10-31", "tapes": [2], "text": "The office changes every night: plushies show up and move around, new posters, kids' drawings, sticky notes, papers on the floor, and the TVs show something different."}, {"date": "2026-10-31", "tapes": [2], "text": "Every plushie (custom night prizes, Prize Corner, the office) is now a real soft plush version of its character, with stitches and a tag."}, {"date": "2026-10-31", "tapes": [2], "text": "Plushies are chonkier, rounder and cuter (rosy cheeks), and the withered ones are whole again: well-loved plushies with patches instead of holes."}, {"date": "2026-10-31", "tapes": [2], "text": "The Puppet plushie is now Aidan's own drawing of it: minty ears, rainbow shirt."}, {"date": "2026-10-31", "tapes": [2], "text": "New phone calls for nights 1 to 5, from Miggy."}, {"date": "2026-10-31", "tapes": [2], "text": "Something is wrong with night 5's call."}, {"date": "2026-10-31", "tapes": [2], "text": "Phone calls are louder."}, {"date": "2026-10-31", "tapes": [2], "text": "For developers: type dev.debug in the browser console for a debugger panel (night, clock, battery, music box, oxygen, everyone's AI and spot). Using it turns achievements off on that save file."}, {"date": "2026-10-31", "tapes": [2], "text": "Add &skip=N to the page address (for example 2/?file=1&skip=5) to set that save file's Continue night."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "MULTIPLAYER! Press Multiplayer on the title screen (you need an account) to make a lobby or join one with a 5 letter code. Up to 4 players, with text chat and voice chat."}, {"date": "2026-12-20", "tapes": [2], "text": "Multiplayer: everybody's flashlight lights the hall, vents and cameras for the whole team. The screen says who has the mask on, and little guys show who is watching which camera. Everybody has to wear the mask when someone visits the office."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "LIGHT MODE for slower computers: it turns on by itself on weak PCs and after a crash. Add ?lite=1 (light), ?lite=2 (lightest) or ?lite=0 (off) to the page address to pick it yourself."}, {"date": "2026-12-22", "tapes": [1, 2], "text": "Multiplayer: spectate and revive when caught, several lights at once, profile pictures that show who is talking."}];
 
 /* =====================================================================
    PICTURES AND SOUNDS
@@ -6301,7 +6461,7 @@ class Game {
   // Tell the others what I am doing + publish my lights (called every update of a night)
   mpPublish() {
     const n = this.n;
-    Mp.setState({ cam: n.camsUp ? n.cam : null, mask: n.maskUp && !n.maskFrame, mon: n.monitorUp || n.monitorFrame > 0, night: true });
+    Mp.setState({ cam: n.camsUp ? n.cam : null, mask: n.maskUp && !n.maskFrame, mon: n.monitorUp || n.monitorFrame > 0, night: true });   // (dead players stay listed, but their lights and mask are off)
     Mp.setFlash("hall", n.flash); Mp.setFlash("ventL", n.ventL); Mp.setFlash("ventR", n.ventR);
     const camKind = n.camFlash ? "cam" + n.cam : null;
     if (this.mpCamKind && this.mpCamKind !== camKind) Mp.setFlash(this.mpCamKind, false);
@@ -6334,6 +6494,7 @@ class Game {
     const n = this.n;
     if (this.screen !== "night" || !n) return;
     if (name === "forceDown") this.forceMonitorDown();
+    else if (name === "die") Mp.die();
     else if (name === "scare") this.jumpscare(arg, true);                 // somebody got caught: everybody gets caught
     else if (name === "stare") { if (!n.stare && !n.jumpscare) this.startStare(); }
     else if (name === "flicker") this.officeFlicker(arg, true);
@@ -7472,6 +7633,7 @@ class Game {
      EVERY UPDATE OF THE NIGHT
      -------------------------------------------------------------- */
   updateNight() {
+    if (Mp.dead) { this.clicks.length = 0; this.keys.length = 0; this.held?.clear(); this.mouse.down = false; this.n.camsUp = this.n.monitorUp = false; this.n.monitorFrame = 0; this.n.maskUp = false; this.n.maskFrame = 0; }
     const n = this.n, m = this.mouse;
     if (n.frozen) return;
     if (n.jumpscare) return this.updateJumpscare();
@@ -7861,7 +8023,10 @@ class Game {
   jumpscare(who, remote) {
     const n = this.n;
     if (n.jumpscare || n.frozen) return;
-    if (Mp.active && !remote) Mp.event("scare", who);      // one caught = all caught
+    // multiplayer: only one player dies; the attacker goes back and the round continues
+    if (Mp.active && !remote && who !== "golden" && Mp.kill(who)) { if (Mp.isHost() && who !== "puppet") this.sendHome(who, 15); return; }
+    Mp.endRound();
+    if (Mp.active && !remote) Mp.event("scare", who);      // last one caught = game over
     if (!Mp.active && this.panSave(who)) return;   // the frying pan (shop item): BONK, you live (not in multiplayer)
     this.scripts.stop("night", "puppet", "ring", "phone", "monitor", "mask");
     n.phone = "off";
@@ -8414,6 +8579,12 @@ class Game {
     const flick = v && !n.maskUp ? (this.tick % 6 < 2 ? -85 : 0) : 0;
     const room = pic("Office", base), dim = n.hallFlicker ? -60 : flick;
     draw(ctx, room, ox, oy, { size: 150, bright: dim });
+    if (Mp.active) for (const [on, code, x] of [[lit.ventL, "100", 0], [lit.hall, "010", 160], [lit.ventR, "001", 320]]) {
+      if (!on) continue;
+      ctx.save(); ctx.beginPath();
+      inPicture(ctx, room, ox, oy, 150, () => ctx.rect(x, 0, 160, 230));
+      ctx.clip(); draw(ctx, pic("Office", code), ox, oy, { size: 150, bright: dim }); ctx.restore();
+    }
     // the new cast on the posters (darker when the hall light is off)
     inPicture(ctx, room, ox, oy, 150, () => {
       for (const s of ROOM_COVERS.office || []) drawActor(ctx, s.role, s.box, { ...s, still: true, shade: addShade(s.shade + (base === "010" ? 0 : 0.5), dim) });
