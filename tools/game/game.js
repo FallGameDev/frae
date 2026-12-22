@@ -195,7 +195,7 @@ class Game {
   // Tell the others what I am doing + publish my lights (called every update of a night)
   mpPublish() {
     const n = this.n;
-    Mp.setState({ cam: n.camsUp ? n.camera : null, mon: n.monitorUp || n.monitorFrame > 0, night: true });
+    Mp.setState({ cam: n.camsUp ? n.camera : null, mon: n.monitorUp || n.monitorFrame > 0, night: true });   // (dead players stay listed, but their lights and mask are off)
     Mp.setFlash("left", n.leftLight); Mp.setFlash("right", n.rightLight);
   }
   // The host's state changed: black out the camera I watch when someone moves there
@@ -213,6 +213,7 @@ class Game {
     const n = this.n;
     if (this.screen !== "night" || !n) return;
     if (name === "door") { n[arg.side + "Door"] = arg.on; this.sp.doors.play("Door L", "SFXBible_12478"); }   // doors are shared
+    else if (name === "die") Mp.die();
     else if (name === "scare") this.jumpscare(arg, true);                  // somebody got caught: everybody gets caught
     else if (name === "powerOut") { if (!n.powerOut) this.powerOut(); }
     else if (name === "sixam") { if (!n.frozen) this.sixAM(); }
@@ -1282,6 +1283,7 @@ class Game {
      Every update of the night
      -------------------------------------------------------------- */
   updateNight() {
+    if (Mp.dead) { this.clicks.length = 0; this.keys.length = 0; this.held?.clear(); this.mouse.down = false; this.n.camsUp = this.n.monitorUp = false; this.n.monitorFrame = 0; this.n.leftLight = this.n.rightLight = false; }
     const n = this.n, m = this.mouse;
     if (n.frozen) return;                       // 6 AM: the office just sits there
     if (n.jumpscare) return this.updateJumpscare();
@@ -1455,7 +1457,10 @@ class Game {
   jumpscare(who, remote) {
     const n = this.n;
     if (Mp.active && n.jumpscare) return;                  // (a second scare from another player)
-    if (Mp.active && !remote) Mp.event("scare", who);      // one caught = all caught
+    const key = { Bonnie: "bonnie", Chica: "chica", Foxy: "foxy", Eddie: "freddy" }[who];
+    if (Mp.active && !remote && !n.powerOut && key && Mp.kill(who)) { if (Mp.isHost()) this.sendHome(key, 15); return; }
+    Mp.endRound();
+    if (Mp.active && !remote) Mp.event("scare", who);      // last one caught = game over
     if (!Mp.active && this.panSave(who)) return;           // the frying pan (shop item): BONK, you live (not in multiplayer)
     // the night stops: nobody moves, the clock stops
     this.scripts.stop("night", "bonnie", "chica", "foxy", "freddy", "halluc", "breath", "golden", "powerout", "jingle", "dance", "phone", "ring");
