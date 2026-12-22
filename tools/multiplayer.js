@@ -20,6 +20,13 @@
    (a low-pass filter on the music bus). Used while the Settings and Multiplayer
    menus are open. Muffle.on() / Muffle.off(); it fades in and out by itself.
    ========================================================================== */
+(() => {
+  const q = new URLSearchParams(location.search);
+  if (!q.get("via") || q.get("file")) return;
+  let file = 1; try { file = localStorage.getItem("frae-file") || 1; } catch (e) {}
+  q.set("file", file); history.replaceState(null, "", location.pathname + "?" + q);
+})();
+
 const Muffle = (() => {
   let filter = null;
   // Put the filter between the music bus and the master volume (once, the first time it is needed)
@@ -435,9 +442,9 @@ const Mp = (() => {
   for (const ev of ["keydown", "keyup", "keypress"]) {
     window.addEventListener(ev, (e) => {
       const id = e.target && e.target.id;
-      if (id !== "mpInput" && id !== "mpCode") return;
+      if (id !== "mpInput" && id !== "mpCode" && !e.target?.closest?.("#mpLogin")) return;
       e.stopImmediatePropagation();                       // the game never sees these keys (typing still works)
-      if (ev === "keydown" && e.key === "Enter") (id === "mpInput" ? sendChat() : join());
+      if (ev === "keydown" && e.key === "Enter") { if (id === "mpInput") sendChat(); else if (id === "mpCode") join(); }
     }, true);
   }
 
@@ -575,7 +582,7 @@ const Mp = (() => {
   }
   function setDead(v) {
     dead = v; ui();
-    if ($("mpSpec")) { $("mpSpec").style.display = v ? "flex" : "none"; $("mpRevive").style.display = revived ? "none" : ""; $("mpNote").textContent = ""; }
+    if ($("mpSpec")) { $("mpSpec").style.display = v ? "flex" : "none"; $("mpRevive").style.display = revived || isGuest() ? "none" : ""; $("mpNote").textContent = ""; }
     send("life", { dead: v }); showView();
   }
   async function revive() {
@@ -696,6 +703,186 @@ const Mp = (() => {
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(w / 2 - bw / 2, 6, bw, 19);
     ctx.fillStyle = "#f7931e"; ctx.fillText(t, w / 2, 20); ctx.restore();
   };
+
+  // ================= guests, invite links, quick chat =================
+  const SITE = "https://fallgamedev.github.io/frae/";
+  let guest = null, heardBeat = false;
+  try { guest = JSON.parse(sessionStorage.getItem("frae-guest") || "null"); } catch (e) {}
+
+  // Guest names: Noun + Adjective + 4 digits
+  const pickOne = (a) => a[Math.random() * a.length | 0];
+  function makeGuest() {
+    const name = pickOne(["FriedRice", "Noodle", "Pancake", "Dumpling", "Waffle", "Taco", "Muffin", "Pickle", "Nugget", "Pizza"]) +
+      pickOne(["Sleepy", "Sneaky", "Spicy", "Crispy", "Sweaty", "Brave", "Goofy", "Mighty", "Soggy", "Jumpy"]) + (1000 + Math.random() * 9000 | 0);
+    guest = { id: "guest-" + Math.random().toString(36).slice(2, 10), name };
+    try { sessionStorage.setItem("frae-guest", JSON.stringify(guest)); } catch (e) {}
+  }
+  const signedIn = () => typeof Cloud !== "undefined" && Cloud.signedIn();
+  const isGuest = () => !signedIn() && !!guest;
+  const baseAccount = account;
+  account = async () => (signedIn() ? baseAccount() : guest ? { ...guest, token: cfgUrl().key } : null);
+
+  // ---------- word filter (guests only): one rice bowl per letter of a bad word ----------
+  const BAD = new RegExp("\\b(" + JSON.parse(atob("WyIyZzFjIiwgIjIgZ2lybHMgMSBjdXAiLCAiYWNyb3RvbW9waGlsaWEiLCAiYWxhYmFtYSBob3QgcG9ja2V0IiwgImFsYXNrYW4gcGlwZWxpbmUiLCAiYW5hbCIsICJhbmlsaW5ndXMiLCAiYW51cyIsICJhcGVzaGl0IiwgImFyc2Vob2xlIiwgImFzcyIsICJhc3Nob2xlIiwgImFzc211bmNoIiwgImF1dG8gZXJvdGljIiwgImF1dG9lcm90aWMiLCAiYmFiZWxhbmQiLCAiYmFieSBiYXR0ZXIiLCAiYmFieSBqdWljZSIsICJiYWxsIGdhZyIsICJiYWxsIGdyYXZ5IiwgImJhbGwga2lja2luZyIsICJiYWxsIGxpY2tpbmciLCAiYmFsbCBzYWNrIiwgImJhbGwgc3Vja2luZyIsICJiYW5nYnJvcyIsICJiYW5nYnVzIiwgImJhcmViYWNrIiwgImJhcmVseSBsZWdhbCIsICJiYXJlbmFrZWQiLCAiYmFzdGFyZCIsICJiYXN0YXJkbyIsICJiYXN0aW5hZG8iLCAiYmJ3IiwgImJkc20iLCAiYmVhbmVyIiwgImJlYW5lcnMiLCAiYmVhdmVyIGNsZWF2ZXIiLCAiYmVhdmVyIGxpcHMiLCAiYmVhc3RpYWxpdHkiLCAiYmVzdGlhbGl0eSIsICJiaWcgYmxhY2siLCAiYmlnIGJyZWFzdHMiLCAiYmlnIGtub2NrZXJzIiwgImJpZyB0aXRzIiwgImJpbWJvcyIsICJiaXJkbG9jayIsICJiaXRjaCIsICJiaXRjaGVzIiwgImJsYWNrIGNvY2siLCAiYmxvbmRlIGFjdGlvbiIsICJibG9uZGUgb24gYmxvbmRlIGFjdGlvbiIsICJibG93am9iIiwgImJsb3cgam9iIiwgImJsb3cgeW91ciBsb2FkIiwgImJsdWUgd2FmZmxlIiwgImJsdW1wa2luIiwgImJvbGxvY2tzIiwgImJvbmRhZ2UiLCAiYm9uZXIiLCAiYm9vYiIsICJib29icyIsICJib290eSBjYWxsIiwgImJyb3duIHNob3dlcnMiLCAiYnJ1bmV0dGUgYWN0aW9uIiwgImJ1a2tha2UiLCAiYnVsbGR5a2UiLCAiYnVsbGV0IHZpYmUiLCAiYnVsbHNoaXQiLCAiYnVuZyBob2xlIiwgImJ1bmdob2xlIiwgImJ1c3R5IiwgImJ1dHQiLCAiYnV0dGNoZWVrcyIsICJidXR0aG9sZSIsICJjYW1lbCB0b2UiLCAiY2FtZ2lybCIsICJjYW1zbHV0IiwgImNhbXdob3JlIiwgImNhcnBldCBtdW5jaGVyIiwgImNhcnBldG11bmNoZXIiLCAiY2hvY29sYXRlIHJvc2VidWRzIiwgImNpYWxpcyIsICJjaXJjbGVqZXJrIiwgImNsZXZlbGFuZCBzdGVhbWVyIiwgImNsaXQiLCAiY2xpdG9yaXMiLCAiY2xvdmVyIGNsYW1wcyIsICJjbHVzdGVyZnVjayIsICJjb2NrIiwgImNvY2tzIiwgImNvcHJvbGFnbmlhIiwgImNvcHJvcGhpbGlhIiwgImNvcm5ob2xlIiwgImNvb24iLCAiY29vbnMiLCAiY3JlYW1waWUiLCAiY3VtIiwgImN1bW1pbmciLCAiY3Vtc2hvdCIsICJjdW1zaG90cyIsICJjdW5uaWxpbmd1cyIsICJjdW50IiwgImRhcmtpZSIsICJkYXRlIHJhcGUiLCAiZGF0ZXJhcGUiLCAiZGVlcCB0aHJvYXQiLCAiZGVlcHRocm9hdCIsICJkZW5kcm9waGlsaWEiLCAiZGljayIsICJkaWxkbyIsICJkaW5nbGViZXJyeSIsICJkaW5nbGViZXJyaWVzIiwgImRpcnR5IHBpbGxvd3MiLCAiZGlydHkgc2FuY2hleiIsICJkb2dnaWUgc3R5bGUiLCAiZG9nZ2llc3R5bGUiLCAiZG9nZ3kgc3R5bGUiLCAiZG9nZ3lzdHlsZSIsICJkb2cgc3R5bGUiLCAiZG9sY2V0dCIsICJkb21pbmF0aW9uIiwgImRvbWluYXRyaXgiLCAiZG9tbWVzIiwgImRvbmtleSBwdW5jaCIsICJkb3VibGUgZG9uZyIsICJkb3VibGUgcGVuZXRyYXRpb24iLCAiZHAgYWN0aW9uIiwgImRyeSBodW1wIiwgImR2ZGEiLCAiZWF0IG15IGFzcyIsICJlY2NoaSIsICJlamFjdWxhdGlvbiIsICJlcm90aWMiLCAiZXJvdGlzbSIsICJlc2NvcnQiLCAiZXVudWNoIiwgImZhZyIsICJmYWdnb3QiLCAiZmVjYWwiLCAiZmVsY2giLCAiZmVsbGF0aW8iLCAiZmVsdGNoIiwgImZlbWFsZSBzcXVpcnRpbmciLCAiZmVtZG9tIiwgImZpZ2dpbmciLCAiZmluZ2VyYmFuZyIsICJmaW5nZXJpbmciLCAiZmlzdGluZyIsICJmb290IGZldGlzaCIsICJmb290am9iIiwgImZyb3R0aW5nIiwgImZ1Y2siLCAiZnVjayBidXR0b25zIiwgImZ1Y2tpbiIsICJmdWNraW5nIiwgImZ1Y2t0YXJkcyIsICJmdWRnZSBwYWNrZXIiLCAiZnVkZ2VwYWNrZXIiLCAiZnV0YW5hcmkiLCAiZ2FuZ2JhbmciLCAiZ2FuZyBiYW5nIiwgImdheSBzZXgiLCAiZ2VuaXRhbHMiLCAiZ2lhbnQgY29jayIsICJnaXJsIG9uIiwgImdpcmwgb24gdG9wIiwgImdpcmxzIGdvbmUgd2lsZCIsICJnb2F0Y3giLCAiZ29hdHNlIiwgImdvZCBkYW1uIiwgImdva2t1biIsICJnb2xkZW4gc2hvd2VyIiwgImdvb2Rwb29wIiwgImdvbyBnaXJsIiwgImdvcmVnYXNtIiwgImdyb3BlIiwgImdyb3VwIHNleCIsICJnLXNwb3QiLCAiZ3VybyIsICJoYW5kIGpvYiIsICJoYW5kam9iIiwgImhhcmQgY29yZSIsICJoYXJkY29yZSIsICJoZW50YWkiLCAiaG9tb2Vyb3RpYyIsICJob25rZXkiLCAiaG9va2VyIiwgImhvcm55IiwgImhvdCBjYXJsIiwgImhvdCBjaGljayIsICJob3cgdG8ga2lsbCIsICJob3cgdG8gbXVyZGVyIiwgImh1Z2UgZmF0IiwgImh1bXBpbmciLCAiaW5jZXN0IiwgImludGVyY291cnNlIiwgImphY2sgb2ZmIiwgImphaWwgYmFpdCIsICJqYWlsYmFpdCIsICJqZWxseSBkb251dCIsICJqZXJrIG9mZiIsICJqaWdhYm9vIiwgImppZ2dhYm9vIiwgImppZ2dlcmJvbyIsICJqaXp6IiwgImp1Z2dzIiwgImtpa2UiLCAia2luYmFrdSIsICJraW5rc3RlciIsICJraW5reSIsICJrbm9iYmluZyIsICJsZWF0aGVyIHJlc3RyYWludCIsICJsZWF0aGVyIHN0cmFpZ2h0IGphY2tldCIsICJsZW1vbiBwYXJ0eSIsICJsaXZlc2V4IiwgImxvbGl0YSIsICJsb3ZlbWFraW5nIiwgIm1ha2UgbWUgY29tZSIsICJtYWxlIHNxdWlydGluZyIsICJtYXN0dXJiYXRlIiwgIm1hc3R1cmJhdGluZyIsICJtYXN0dXJiYXRpb24iLCAibWVuYWdlIGEgdHJvaXMiLCAibWlsZiIsICJtaXNzaW9uYXJ5IHBvc2l0aW9uIiwgIm1vbmciLCAibW90aGVyZnVja2VyIiwgIm1vdW5kIG9mIHZlbnVzIiwgIm1yIGhhbmRzIiwgIm11ZmYgZGl2ZXIiLCAibXVmZmRpdmluZyIsICJuYW1ibGEiLCAibmF3YXNoaSIsICJuZWdybyIsICJuZW9uYXppIiwgIm5pZ2dhIiwgIm5pZ2dlciIsICJuaWcgbm9nIiwgIm5pbXBob21hbmlhIiwgIm5pcHBsZSIsICJuaXBwbGVzIiwgIm5zZnciLCAibnNmdyBpbWFnZXMiLCAibnVkZSIsICJudWRpdHkiLCAibnV0dGVuIiwgIm55bXBobyIsICJueW1waG9tYW5pYSIsICJvY3RvcHVzc3kiLCAib21vcmFzaGkiLCAib25lIGN1cCB0d28gZ2lybHMiLCAib25lIGd1eSBvbmUgamFyIiwgIm9yZ2FzbSIsICJvcmd5IiwgInBhZWRvcGhpbGUiLCAicGFraSIsICJwYW50aWVzIiwgInBhbnR5IiwgInBlZG9iZWFyIiwgInBlZG9waGlsZSIsICJwZWdnaW5nIiwgInBlbmlzIiwgInBob25lIHNleCIsICJwaWVjZSBvZiBzaGl0IiwgInBpa2V5IiwgInBpc3NpbmciLCAicGlzcyBwaWciLCAicGlzc3BpZyIsICJwbGF5Ym95IiwgInBsZWFzdXJlIGNoZXN0IiwgInBvbGUgc21va2VyIiwgInBvbnlwbGF5IiwgInBvb2YiLCAicG9vbiIsICJwb29udGFuZyIsICJwdW5hbnkiLCAicG9vcCBjaHV0ZSIsICJwb29wY2h1dGUiLCAicG9ybiIsICJwb3JubyIsICJwb3Jub2dyYXBoeSIsICJwcmluY2UgYWxiZXJ0IHBpZXJjaW5nIiwgInB0aGMiLCAicHViZXMiLCAicHVzc3kiLCAicXVlYWYiLCAicXVlZWYiLCAicXVpbSIsICJyYWdoZWFkIiwgInJhZ2luZyBib25lciIsICJyYXBlIiwgInJhcGluZyIsICJyYXBpc3QiLCAicmVjdHVtIiwgInJldmVyc2UgY293Z2lybCIsICJyaW1qb2IiLCAicmltbWluZyIsICJyb3N5IHBhbG0iLCAicm9zeSBwYWxtIGFuZCBoZXIgNSBzaXN0ZXJzIiwgInJ1c3R5IHRyb21ib25lIiwgInNhZGlzbSIsICJzYW50b3J1bSIsICJzY2F0IiwgInNjaGxvbmciLCAic2Npc3NvcmluZyIsICJzZW1lbiIsICJzZXgiLCAic2V4Y2FtIiwgInNleG8iLCAic2V4eSIsICJzZXh1YWwiLCAic2V4dWFsbHkiLCAic2V4dWFsaXR5IiwgInNoYXZlZCBiZWF2ZXIiLCAic2hhdmVkIHB1c3N5IiwgInNoZW1hbGUiLCAic2hpYmFyaSIsICJzaGl0IiwgInNoaXRibGltcCIsICJzaGl0dHkiLCAic2hvdGEiLCAic2hyaW1waW5nIiwgInNrZWV0IiwgInNsYW50ZXllIiwgInNsdXQiLCAicyZtIiwgInNtdXQiLCAic25hdGNoIiwgInNub3diYWxsaW5nIiwgInNvZG9taXplIiwgInNvZG9teSIsICJzcGFzdGljIiwgInNwaWMiLCAic3Bsb29nZSIsICJzcGxvb2dlIG1vb3NlIiwgInNwb29nZSIsICJzcHJlYWQgbGVncyIsICJzcHVuayIsICJzdHJhcCBvbiIsICJzdHJhcG9uIiwgInN0cmFwcGFkbyIsICJzdHJpcCBjbHViIiwgInN0eWxlIGRvZ2d5IiwgInN1Y2siLCAic3Vja3MiLCAic3VpY2lkZSBnaXJscyIsICJzdWx0cnkgd29tZW4iLCAic3dhc3Rpa2EiLCAic3dpbmdlciIsICJ0YWludGVkIGxvdmUiLCAidGFzdGUgbXkiLCAidGVhIGJhZ2dpbmciLCAidGhyZWVzb21lIiwgInRocm9hdGluZyIsICJ0aHVtYnppbGxhIiwgInRpZWQgdXAiLCAidGlnaHQgd2hpdGUiLCAidGl0IiwgInRpdHMiLCAidGl0dGllcyIsICJ0aXR0eSIsICJ0b25ndWUgaW4gYSIsICJ0b3BsZXNzIiwgInRvc3NlciIsICJ0b3dlbGhlYWQiLCAidHJhbm55IiwgInRyaWJhZGlzbSIsICJ0dWIgZ2lybCIsICJ0dWJnaXJsIiwgInR1c2h5IiwgInR3YXQiLCAidHdpbmsiLCAidHdpbmtpZSIsICJ0d28gZ2lybHMgb25lIGN1cCIsICJ1bmRyZXNzaW5nIiwgInVwc2tpcnQiLCAidXJldGhyYSBwbGF5IiwgInVyb3BoaWxpYSIsICJ2YWdpbmEiLCAidmVudXMgbW91bmQiLCAidmlhZ3JhIiwgInZpYnJhdG9yIiwgInZpb2xldCB3YW5kIiwgInZvcmFyZXBoaWxpYSIsICJ2b3lldXIiLCAidm95ZXVyd2ViIiwgInZveXVlciIsICJ2dWx2YSIsICJ3YW5rIiwgIndldGJhY2siLCAid2V0IGRyZWFtIiwgIndoaXRlIHBvd2VyIiwgIndob3JlIiwgIndvcmxkc2V4IiwgIndyYXBwaW5nIG1lbiIsICJ3cmlua2xlZCBzdGFyZmlzaCIsICJ4eCIsICJ4eHgiLCAieWFvaSIsICJ5ZWxsb3cgc2hvd2VycyIsICJ5aWZmeSIsICJ6b29waGlsaWEiLCAiXHVkODNkXHVkZDk1IiwgImNyYXAiLCAiZGFtbiIsICJoZWxsIiwgInd0ZiIsICJzdGZ1IiwgImR1bWJhc3MiXQ==")).sort((a, b) => b.length - a.length)
+    .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")(s|es|ing|ed)?\\b", "gi");
+  const BOWL = `<svg viewBox="0 0 12 12" width="1em" height="1em" style="vertical-align:-.1em"><path d="M2 6a4 3.5 0 0 1 8 0z" fill="#fff"/><path d="M1 6h10a5 5 0 0 1-10 0z" fill="#ff2a3c"/></svg>`;
+  const clean = (text) => (isGuest() ? esc(text).replace(BAD, (w) => BOWL.repeat(w.length)) : esc(text));
+
+  chatLine = (who, text) => {
+    const log = $("mpLog"), f = $("mpFloat"); if (!log || !f) return;
+    const d = document.createElement("div"); d.className = "mpLine";
+    d.innerHTML = who ? `<b>${clean(who)}:</b> ${clean(text)}` : `<i>${clean(text)}</i>`;
+    log.appendChild(d); while (log.children.length > 50) log.firstChild.remove();
+    log.scrollTop = log.scrollHeight;
+    const c = d.cloneNode(true); f.appendChild(c); setTimeout(() => c.remove(), 7000);
+    while (f.children.length > 4) f.firstChild.remove();
+  };
+
+  // ---------- quick chat ----------
+  // Messages travel as numbers, so a guest can never send typed words.
+  const WHO = () => S.tape === 2
+    ? ["Toy Eddy", "Toy Cheddy", "Toy Weddy", "Withered Eddy", "Withered Cheddy", "Withered Weddy", "Withered Endo", "Meyg", "the Puppet", "Peepeepoopoo Monster", "Golden Eddie"]
+    : ["Eddie", "Weddy", "Cheddy", "Endo", "Golden Eddie"];
+  const ROOMS = () => S.tape === 2
+    ? ["Party Room 1", "Party Room 2", "Party Room 3", "Party Room 4", "Left Air Vent", "Right Air Vent", "Main Hall", "Parts/Service", "Show Stage", "Game Area", "Prize Corner", "Kid's Cove"].map((r, i) => `Cam ${i + 1} (${r})`)
+    : ["CAM1A (Show Stage)", "CAM1B (Dining Area)", "CAM1C (Pirate Cove)", "CAM2A (West Hall)", "CAM2B (W. Hall Corner)", "CAM3 (Supply Closet)", "CAM4A (East Hall)", "CAM4B (E. Hall Corner)", "CAM5 (Backstage)", "CAM6 (Kitchen)", "CAM7 (Restrooms)"];
+  const QUICK = () => ["{who} is on {room}", "I saw {who}!", "{who} is at the door!", "Hide!", "I'm dead!", "Help!", "Watch the cams!",
+    ...(S.tape === 2 ? ["Mask on!", "Flash the hall!", "Check the vents!", "Wind the music box!"] : ["Close the left door!", "Close the right door!", "Save power!"]),
+    "Revive me!", "I got it", "Yes", "No", "Nice!", "GG"];
+  const quickText = (q) => (QUICK()[q.i] || "").replace("{who}", WHO()[q.w] || "someone").replace("{room}", ROOMS()[q.r] || "the cams");
+
+  function sendQuick(i) {
+    const q = { i, w: +$("mpQWho").value, r: +$("mpQRoom").value };
+    chatLine(S.me.name, quickText(q)); send("quick", q);
+  }
+  function chatUi() {
+    const panel = $("mpChatPanel"); if (!panel) return;
+    if (!$("mpQuick")) {
+      const box = document.createElement("div"); box.id = "mpQuick";
+      const options = (list) => list.map((t, i) => `<option value="${i}">${t}</option>`).join("");
+      box.innerHTML = `<select id="mpQWho">${options(WHO())}</select><select id="mpQRoom">${options(ROOMS())}</select><div></div>`;
+      box.style.cssText = "display:flex;flex-direction:column;gap:3px";
+      const grid = box.lastChild; grid.style.cssText = "display:flex;flex-wrap:wrap;gap:3px;max-height:calc(var(--u,1px)*80);overflow:auto";
+      QUICK().forEach((t, i) => { const b = document.createElement("button"); b.textContent = t.replace("{who}", "[who]").replace("{room}", "[cam]"); b.onclick = () => sendQuick(i); grid.appendChild(b); });
+      panel.appendChild(box);
+    }
+    // guests: no typing and no voice
+    const off = isGuest() ? "none" : "";
+    for (const id of ["mpInput", "mpSend", "mpMic", "mpMic2", "mpPfp"]) if ($(id)) $(id).style.display = off;
+  }
+
+  // ---------- lobbies without the database: the code is just the channel name ----------
+  create = () => { S.createdBy = S.me.id; enter(rnd(5)); };
+  join = () => joinCode($("mpCode").value);
+  function joinCode(raw) {
+    const code = String(raw).trim().toUpperCase();
+    if (!/^[A-Z]{5}$/.test(code)) return msg("Codes have 5 letters.");
+    S.createdBy = null; heardBeat = false; enter(code);
+    setTimeout(() => {
+      if (S.code !== code || heardBeat) return;
+      leave(); $("mpLobby").style.display = "flex"; syncMuffle(); msg("Nobody is in lobby " + code + ". Ask for a new link.");
+    }, 7000);
+  }
+  leave = async () => {
+    S.closing = true; stopVoice(); if (S.ws) S.ws.close();
+    S.code = null; S.topic = null; S.peers.clear(); S.myFlash = {}; S.my = { cam: null, mask: false, mon: false, night: false };
+    ["mpLobby", "mpRoom", "mpChatPanel", "mpChatBtn"].forEach((i) => $(i) && ($(i).style.display = "none"));
+    syncMuffle();
+  };
+  api.leave = leave;
+
+  const gSend = send;
+  send = (type, data = {}) => gSend(type, type === "beat" ? { ...data, by: S.createdBy, tape: S.tape } : data);
+  const gMsg = onMsg;
+  onMsg = (type, d) => {
+    if (!S.me || d.from === S.me.id) return;
+    const theirGuest = String(d.from).startsWith("guest-");
+    if (theirGuest && (type === "chat" || type === "rtc")) return;      // guests: quick chat only, no voice
+    if (type === "rtc" && isGuest()) return;
+    if (type === "beat") {
+      if (d.tape && d.tape !== S.tape) return;
+      heardBeat = true; if (d.by) S.createdBy = d.by;
+    }
+    gMsg(type, d);
+    if (type === "hello") send("beat", { night: S.night, by: S.createdBy, tape: S.tape });
+    if (type === "quick") { const t = quickText(d); if (t) chatLine(d.name, t); }
+  };
+  const baseCall = startCall;
+  startCall = (id) => (isGuest() || id.startsWith("guest-") ? null : baseCall(id));
+
+  // ---------- invite link button ----------
+  const gRoom = refreshRoom;
+  refreshRoom = () => {
+    gRoom();
+    if (!$("mpInvite") && $("mpPlayers")) {
+      const b = document.createElement("button"); b.id = "mpInvite"; b.className = "mpB"; b.textContent = "COPY INVITE LINK";
+      b.onclick = async () => {
+        const link = SITE + S.tape + "?via=" + S.code;
+        try { await navigator.clipboard.writeText(link); b.textContent = "COPIED!"; } catch (e) { prompt("Copy this link:", link); }
+        setTimeout(() => (b.textContent = "COPY INVITE LINK"), 2000);
+      };
+      $("mpPlayers").after(b);
+    }
+    chatUi();
+  };
+
+  // ---------- the log in screen ----------
+  function loginScreen(done) {
+    if ($("mpLogin")) return;
+    let mode = "in";
+    const el = document.createElement("div"); el.id = "mpLogin";
+    el.style.cssText = "position:fixed;inset:0;z-index:1000;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;overflow:auto;font-family:'VCR OSD Mono','Share Tech Mono',monospace";
+    el.innerHTML = `<style>#mpLogin form{display:flex;flex-direction:column;gap:12px;width:min(320px,88vw);text-align:center}
+      #mpLogin h1{font-size:28px;font-weight:normal;color:#f7931e}
+      #mpLogin input,#mpLogin button{font:inherit;font-size:16px;padding:10px;border:2px solid #fff;background:#111;color:#fff}
+      #mpLogin button{cursor:pointer;background:#666;border-color:#666}#mpLogin button:hover{border-color:#fff}
+      #mpLogin button.go{background:#f7931e;border-color:#f7931e}#mpLogin p{min-height:1.2em;font-size:13px;color:#ff2a3c}</style>
+      <form><h1></h1><input name="user" placeholder="username"><input name="email" type="email" placeholder="email" autocomplete="email">
+      <input name="pass" type="password" placeholder="password"><p></p><button class="go" type="submit"></button>
+      <button type="button" data-a="swap"></button><button type="button" data-a="guest">USE GUEST</button><button type="button" data-a="back">BACK</button></form>`;
+    document.body.appendChild(el);
+    const form = el.querySelector("form"), q = (c) => el.querySelector(c);
+    for (const ev of ["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "click"]) el.addEventListener(ev, (e) => e.stopPropagation());
+    const draw = () => {
+      q("h1").textContent = mode === "in" ? "LOG IN" : "SIGN UP";
+      q(".go").textContent = mode === "in" ? "LOG IN" : "CREATE ACCOUNT";
+      q("[data-a=swap]").textContent = mode === "in" ? "SIGN UP" : "I HAVE AN ACCOUNT";
+      form.user.style.display = mode === "in" ? "none" : ""; q("p").textContent = "";
+    };
+    const finish = () => { el.remove(); done(); };
+    q("[data-a=swap]").onclick = () => { mode = mode === "in" ? "up" : "in"; draw(); };
+    q("[data-a=guest]").onclick = () => { if (!guest) makeGuest(); finish(); };
+    q("[data-a=back]").onclick = () => el.remove();
+    form.onsubmit = async (e) => {
+      e.preventDefault(); q("p").textContent = "Working...";
+      try {
+        if (mode === "in") await Cloud.signIn(form.email.value.trim(), form.pass.value);
+        else if ((await Cloud.signUp(form.email.value.trim(), form.pass.value, form.user.value.trim())).confirm) {
+          mode = "in"; draw(); q("p").textContent = "Check your email to confirm, then open the invite link again."; return;
+        }
+        finish();
+      } catch (err) { q("p").textContent = err.message; }
+    };
+    draw();
+  }
+  const gLobby = api.openLobby;
+  api.openLobby = async () => (signedIn() || guest ? gLobby() : loginScreen(gLobby));
+
+  // came in from an invite link: log in if needed, then go straight into that lobby
+  const gInit = api.init;
+  api.init = (o) => {
+    gInit(o);
+    const via = new URLSearchParams(location.search).get("via");
+    if (!via || api.invited) return; api.invited = true;
+    const go = async () => { await api.openLobby(); if (S.me && $("mpLobby")) joinCode(via); };
+    setTimeout(() => (signedIn() || guest ? go() : loginScreen(go)), 600);
+  };
+
+  // a hidden tab stops the game loop, so "I am here" also runs on its own timer
+  setInterval(() => {
+    if (!S.code || !S.me || now() - S.beatAt < BEAT_MS) return;
+    S.beatAt = now(); send("beat", { night: S.night }); dropOld();
+  }, 1000);
 
   return api;
 })();
