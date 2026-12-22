@@ -339,7 +339,7 @@ class Game {
   // Tell the others what I am doing + publish my lights (called every update of a night)
   mpPublish() {
     const n = this.n;
-    Mp.setState({ cam: n.camsUp ? n.cam : null, mask: n.maskUp && !n.maskFrame, mon: n.monitorUp || n.monitorFrame > 0, night: true });
+    Mp.setState({ cam: n.camsUp ? n.cam : null, mask: n.maskUp && !n.maskFrame, mon: n.monitorUp || n.monitorFrame > 0, night: true });   // (dead players stay listed, but their lights and mask are off)
     Mp.setFlash("hall", n.flash); Mp.setFlash("ventL", n.ventL); Mp.setFlash("ventR", n.ventR);
     const camKind = n.camFlash ? "cam" + n.cam : null;
     if (this.mpCamKind && this.mpCamKind !== camKind) Mp.setFlash(this.mpCamKind, false);
@@ -372,6 +372,7 @@ class Game {
     const n = this.n;
     if (this.screen !== "night" || !n) return;
     if (name === "forceDown") this.forceMonitorDown();
+    else if (name === "die") Mp.die();
     else if (name === "scare") this.jumpscare(arg, true);                 // somebody got caught: everybody gets caught
     else if (name === "stare") { if (!n.stare && !n.jumpscare) this.startStare(); }
     else if (name === "flicker") this.officeFlicker(arg, true);
@@ -1510,6 +1511,7 @@ class Game {
      EVERY UPDATE OF THE NIGHT
      -------------------------------------------------------------- */
   updateNight() {
+    if (Mp.dead) { this.clicks.length = 0; this.keys.length = 0; this.held?.clear(); this.mouse.down = false; this.n.camsUp = this.n.monitorUp = false; this.n.monitorFrame = 0; this.n.maskUp = false; this.n.maskFrame = 0; }
     const n = this.n, m = this.mouse;
     if (n.frozen) return;
     if (n.jumpscare) return this.updateJumpscare();
@@ -1899,7 +1901,10 @@ class Game {
   jumpscare(who, remote) {
     const n = this.n;
     if (n.jumpscare || n.frozen) return;
-    if (Mp.active && !remote) Mp.event("scare", who);      // one caught = all caught
+    // multiplayer: only one player dies; the attacker goes back and the round continues
+    if (Mp.active && !remote && who !== "golden" && Mp.kill(who)) { if (Mp.isHost() && who !== "puppet") this.sendHome(who, 15); return; }
+    Mp.endRound();
+    if (Mp.active && !remote) Mp.event("scare", who);      // last one caught = game over
     if (!Mp.active && this.panSave(who)) return;   // the frying pan (shop item): BONK, you live (not in multiplayer)
     this.scripts.stop("night", "puppet", "ring", "phone", "monitor", "mask");
     n.phone = "off";
@@ -2452,6 +2457,12 @@ class Game {
     const flick = v && !n.maskUp ? (this.tick % 6 < 2 ? -85 : 0) : 0;
     const room = pic("Office", base), dim = n.hallFlicker ? -60 : flick;
     draw(ctx, room, ox, oy, { size: 150, bright: dim });
+    if (Mp.active) for (const [on, code, x] of [[lit.ventL, "100", 0], [lit.hall, "010", 160], [lit.ventR, "001", 320]]) {
+      if (!on) continue;
+      ctx.save(); ctx.beginPath();
+      inPicture(ctx, room, ox, oy, 150, () => ctx.rect(x, 0, 160, 230));
+      ctx.clip(); draw(ctx, pic("Office", code), ox, oy, { size: 150, bright: dim }); ctx.restore();
+    }
     // the new cast on the posters (darker when the hall light is off)
     inPicture(ctx, room, ox, oy, 150, () => {
       for (const s of ROOM_COVERS.office || []) drawActor(ctx, s.role, s.box, { ...s, still: true, shade: addShade(s.shade + (base === "010" ? 0 : 0.5), dim) });
