@@ -975,6 +975,7 @@ const Mp = (() => {
       if (!isHost()) return;
       const extra = (S.cfg.getStartExtra && S.cfg.getStartExtra()) || {};
       const seed = Date.now() % 1e9;
+      S.round = { level: S.night, seed, extra };           // kept for late joiners
       send("start", { level: S.night, seed, extra }); hideRoom();
       if (S.cfg.start) S.cfg.start(S.night, seed, extra);
     };
@@ -1015,7 +1016,7 @@ const Mp = (() => {
     if (frames.get(watching)) $("mpView").src = frames.get(watching);
   }
   function setDead(v) {
-    dead = v; ui();
+    dead = v; ui(); revived = revivesUsed >= rules.revives;
     if ($("mpSpec")) { $("mpSpec").style.display = v ? "flex" : "none"; $("mpRevive").style.display = revived || isGuest() ? "none" : ""; $("mpNote").textContent = ""; }
     send("life", { dead: v }); showView();
   }
@@ -1025,7 +1026,7 @@ const Mp = (() => {
     try {
       const me = await account(); S.token = me.token;
       await rest("rpc/mp_revive", { method: "POST", body: "{}" });
-      setDead(false);
+      revivesUsed++; setDead(false);
     } catch (e) { revived = false; $("mpNote").textContent = "NOT ENOUGH XP (OR revive.sql HAS NOT BEEN RUN)"; }
   }
   // The game calls this when someone gets caught. true = the round goes on.
@@ -1047,7 +1048,7 @@ const Mp = (() => {
 
   const baseMsg = onMsg;
   onMsg = (type, d) => {
-    if (type === "start") { revived = false; api.endRound(); for (const p of S.peers.values()) p.dead = false; }
+    if (type === "start") { revivesUsed = 0; api.endRound(); for (const p of S.peers.values()) p.dead = false; }
     const fresh = !S.peers.has(d.from);   // first message from this player
     baseMsg(type, d);
     const p = S.peers.get(d.from); if (!p) return;
@@ -1094,25 +1095,6 @@ const Mp = (() => {
       return `<div class="${talk ? "talk" : ""}">${face(mine ? myPfp : p.pfp)}<span>${esc(p.name)}${p.dead || (mine && dead) ? " (dead)" : ""} ${talk ? speaker(talk) : ""}</span></div>`;
     }).join("");
   }, 150);
-
-  // ---------- pick a profile picture in the lobby ----------
-  const baseRoom = refreshRoom;
-  refreshRoom = () => {
-    baseRoom(); if ($("mpPfp") || !$("mpMic")) return;
-    const b = document.createElement("button"); b.id = "mpPfp"; b.className = "mpB"; b.textContent = "PICK PICTURE";
-    const f = document.createElement("input"); f.type = "file"; f.accept = "image/*";
-    b.onclick = () => f.click();
-    f.onchange = async () => {
-      const bmp = await createImageBitmap(f.files[0]), c = document.createElement("canvas"), s = Math.min(bmp.width, bmp.height);
-      c.width = c.height = 48; c.getContext("2d").drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 48, 48);
-      myPfp = c.toDataURL("image/jpeg", 0.8); try { localStorage.setItem("frae-pfp", myPfp); } catch (e) {}
-      send("pfp", { img: myPfp });
-      // also save it on the account (profiles.pfp, see supabase/pfp.sql)
-      try { const me = await account(); S.token = me.token; await rest("profiles?id=eq." + me.id, { method: "PATCH", body: JSON.stringify({ pfp: myPfp }) }); }
-      catch (e) { chatLine("", "Picture saved on this device only (run pfp.sql)."); }
-    };
-    $("mpMic").after(b);
-  };
 
   // opening the multiplayer menu loads the picture saved on the account
   const baseLobby = api.openLobby;
@@ -1180,29 +1162,58 @@ const Mp = (() => {
   const ROOMS = () => S.tape === 2
     ? ["Party Room 1", "Party Room 2", "Party Room 3", "Party Room 4", "Left Air Vent", "Right Air Vent", "Main Hall", "Parts/Service", "Show Stage", "Game Area", "Prize Corner", "Kid's Cove"].map((r, i) => `Cam ${i + 1} (${r})`)
     : ["CAM1A (Show Stage)", "CAM1B (Dining Area)", "CAM1C (Pirate Cove)", "CAM2A (West Hall)", "CAM2B (W. Hall Corner)", "CAM3 (Supply Closet)", "CAM4A (East Hall)", "CAM4B (E. Hall Corner)", "CAM5 (Backstage)", "CAM6 (Kitchen)", "CAM7 (Restrooms)"];
-  const QUICK = () => ["{who} is on {room}", "I saw {who}!", "{who} is at the door!", "Hide!", "I'm dead!", "Help!", "Watch the cams!",
-    ...(S.tape === 2 ? ["Mask on!", "Flash the hall!", "Check the vents!", "Wind the music box!"] : ["Close the left door!", "Close the right door!", "Save power!"]),
-    "Revive me!", "I got it", "Yes", "No", "Nice!", "GG"];
-  const quickText = (q) => (QUICK()[q.i] || "").replace("{who}", WHO()[q.w] || "someone").replace("{room}", ROOMS()[q.r] || "the cams");
+  // Among Us style: category -> sentence -> fill in the blank -> sent.
+  // {who} = animatronic, {room} = camera, {player} = someone in the lobby
+  const CATS = () => ({
+    MONSTERS: ["I saw {who}!", "{who} is on {room}", "{who} is at the door!", "Where is {who}?", "{who} got me!"],
+    CAMERAS: ["Check {room}", "{room} is clear", "What is on {room}?", "Watch the cams!"],
+    OFFICE: ["Hide!", "Help!", ...(S.tape === 2 ? ["Mask on!", "Flash the hall!", "Check the vents!", "Wind the music box!"] : ["Close the left door!", "Close the right door!", "Check the lights!", "Save power!"])],
+    TEAM: ["{player}, watch the cams", "{player}, look out!", "Nice one, {player}", "{player} is dead", "I'm dead!", "Revive me!"],
+    REPLIES: ["Yes", "No", "I got it", "I don't know", "Sorry", "Nice!", "GG"],
+  });
+  const QUICK = () => Object.values(CATS()).flat();          // a message is sent as its number in this list
+  const everyone = () => [S.me, ...S.peers.values()];
+  const BLANKS = {                                            // what can go in each blank: [value, label]
+    who: () => WHO().map((t, i) => [i, t]),
+    room: () => ROOMS().map((t, i) => [i, t]),
+    player: () => everyone().map((p) => [p.id, p.name]),
+  };
+  const quickText = (q) => (QUICK()[q.i] || "")
+    .replace("{who}", WHO()[q.who] || "someone").replace("{room}", ROOMS()[q.room] || "the cams")
+    .replace("{player}", everyone().find((p) => p.id === q.player)?.name || "someone");
 
-  function sendQuick(i) {
-    const q = { i, w: +$("mpQWho").value, r: +$("mpQRoom").value };
-    chatLine(S.me.name, quickText(q)); send("quick", q);
+  function sendQuick(q) { chatLine(S.me.name, quickText(q)); send("quick", q); }
+
+  // draws one page of the menu into #mpQuick
+  function quickPage(title, items, back) {
+    const box = $("mpQuick"); box.textContent = "";
+    const head = document.createElement("div"); head.textContent = title; head.style.cssText = "width:100%;color:#f7931e";
+    box.appendChild(head);
+    for (const [label, act] of back ? [["< BACK", back], ...items] : items) {
+      const b = document.createElement("button"); b.textContent = label; b.onclick = act;
+      b.style.cssText = "font:inherit;color:#fff;background:#222;border:2px solid #fff;padding:3px 6px;cursor:pointer";
+      box.appendChild(b);
+    }
   }
+  const quickHome = () => quickPage("QUICK CHAT", Object.entries(CATS()).map(([name]) => [name, () => quickCat(name)]));
+  const quickCat = (name) => quickPage(name, CATS()[name].map((t) => [t.replace(/\{(\w+)\}/g, "___"), () => quickFill(name, { i: QUICK().indexOf(t) })]), quickHome);
+  // ask for each blank in turn, then send
+  function quickFill(cat, q) {
+    const blank = [...QUICK()[q.i].matchAll(/\{(\w+)\}/g)].map((m) => m[1]).find((k) => !(k in q));
+    if (!blank) { sendQuick(q); return quickHome(); }
+    quickPage(quickText(q).replace(/someone|the cams/, "___"), BLANKS[blank]().map(([v, t]) => [t, () => quickFill(cat, { ...q, [blank]: v })]), () => quickCat(cat));
+  }
+
   function chatUi() {
     const panel = $("mpChatPanel"); if (!panel) return;
     if (!$("mpQuick")) {
       const box = document.createElement("div"); box.id = "mpQuick";
-      const options = (list) => list.map((t, i) => `<option value="${i}">${t}</option>`).join("");
-      box.innerHTML = `<select id="mpQWho">${options(WHO())}</select><select id="mpQRoom">${options(ROOMS())}</select><div></div>`;
-      box.style.cssText = "display:flex;flex-direction:column;gap:3px";
-      const grid = box.lastChild; grid.style.cssText = "display:flex;flex-wrap:wrap;gap:3px;max-height:calc(var(--u,1px)*80);overflow:auto";
-      QUICK().forEach((t, i) => { const b = document.createElement("button"); b.textContent = t.replace("{who}", "[who]").replace("{room}", "[cam]"); b.onclick = () => sendQuick(i); grid.appendChild(b); });
-      panel.appendChild(box);
+      box.style.cssText = "display:flex;flex-wrap:wrap;gap:3px;max-height:calc(var(--u,1px)*110);overflow:auto";
+      panel.appendChild(box); quickHome();
     }
     // guests: no typing and no voice
     const off = isGuest() ? "none" : "";
-    for (const id of ["mpInput", "mpSend", "mpMic", "mpMic2", "mpPfp"]) if ($(id)) $(id).style.display = off;
+    for (const id of ["mpInput", "mpSend", "mpMic", "mpMic2"]) if ($(id)) $(id).style.display = off;
   }
 
   // ---------- lobbies without the database: the code is just the channel name ----------
@@ -1317,6 +1328,159 @@ const Mp = (() => {
     if (!S.code || !S.me || now() - S.beatAt < BEAT_MS) return;
     S.beatAt = now(); send("beat", { night: S.night }); dropOld();
   }, 1000);
+
+  // ================= lobby settings and player controls =================
+  const DEFAULTS = { late: "on", waiting: "on", chat: "separate", revives: 1, voice: "on", guests: "on", max: 4, silenced: [], banned: [] };
+  let rules = structuredClone(DEFAULTS), revivesUsed = 0;
+  const muted = new Set();                       // players only I muted
+  const OPTIONS = [                              // key, label, [value, text]
+    ["late", "LATE JOINING", [["on", "On"], ["off", "Off"]]],
+    ["waiting", "WAITING ROOM", [["on", "On (join next night)"], ["off", "Off (jump right in)"]]],
+    ["chat", "CHAT", [["both", "Both (waiting + playing)"], ["separate", "Separate"], ["lobby", "Lobby only"], ["never", "Never"]]],
+    ["revives", "REVIVES PER NIGHT", [[0, "Off"], [1, "1"], [3, "3"]]],
+    ["voice", "VOICE CHAT", [["on", "On"], ["off", "Off"]]],
+    ["guests", "GUESTS", [["on", "Allowed"], ["off", "Not allowed"]]],
+    ["max", "MAX PLAYERS", [[2, "2"], [3, "3"], [4, "4"]]],
+  ];
+  const shareRules = () => send("rules", { rules });
+  const note = (t) => chatLine("", t);
+
+  // can a message from someone (playing or waiting) reach someone else?
+  const chatOk = (theyPlay, iPlay) => rules.chat === "both" || (rules.chat === "separate" && !!theyPlay === !!iPlay) || (rules.chat === "lobby" && !theyPlay && !iPlay);
+
+  function removed(why) { leave(); $("mpLobby").style.display = "flex"; syncMuffle(); msg(why); }
+  function kick(id, ban, why) {
+    if (ban && !rules.banned.includes(id)) rules.banned.push(id);
+    send("kick", { to: id, why: why || (ban ? "You were banned from this lobby." : "You were kicked from the lobby.") });
+    S.peers.delete(id); shareRules(); refreshRoom();
+  }
+
+  const rSend = send;
+  send = (type, data = {}) => {
+    if (type === "chat" || type === "quick") {
+      if (rules.silenced.includes(S.me.id)) return note("The host silenced you.");
+      if (rules.chat === "never" || (rules.chat === "lobby" && S.my.night)) return note("Chat is off right now.");
+    }
+    return rSend(type, data);
+  };
+
+  const rMsg = onMsg;
+  onMsg = (type, d) => {
+    if (!S.me || d.from === S.me.id || rules.banned.includes(d.from) && !isHost()) return;
+    const fromHost = d.from === hostId();
+    if (type === "kick") { if (d.to === S.me.id && fromHost) removed(d.why); return; }
+    if (type === "rules") {
+      if (!fromHost) return;
+      rules = { ...DEFAULTS, ...d.rules }; rules.banned.forEach((id) => S.peers.delete(id)); refreshRoom(); drawSettings(); return;
+    }
+    if (type === "late") { if (d.to === S.me.id && fromHost) { hideRoom(); S.night = d.level; S.cfg.start?.(d.level, d.seed, d.extra || {}); } return; }
+    if (isHost() && rules.banned.includes(d.from)) return void (type === "hello" && kick(d.from, true));
+    if (type === "chat" || type === "quick") {
+      if (muted.has(d.from) || rules.silenced.includes(d.from) || !chatOk(S.peers.get(d.from)?.night, S.my.night)) return;
+    }
+    if (type === "rtc" && rules.voice === "off") return;
+    rMsg(type, d);
+    if (type !== "hello" || !isHost()) return;
+    // a new player just arrived: check the door rules
+    if (rules.guests === "off" && d.from.startsWith("guest-")) return kick(d.from, false, "This lobby does not allow guests.");
+    if (S.peers.size + 1 > rules.max) return kick(d.from, false, "That lobby is full.");
+    shareRules();
+    if (!S.my.night) return;                                   // no night running
+    if (rules.late === "off") return kick(d.from, false, "That night already started and late joining is off.");
+    if (rules.waiting === "off" && S.round) send("late", { to: d.from, ...S.round });
+  };
+
+  // muted, silenced, or voice turned off
+  setInterval(() => {
+    if (!S.code || !S.me) return;
+    for (const [id, a] of S.voice.audios) a.muted = rules.voice === "off" || muted.has(id) || rules.silenced.includes(id);
+    const mine = rules.voice === "off" || rules.silenced.includes(S.me.id);
+    S.voice.stream?.getAudioTracks().forEach((t) => (t.enabled = !mine && !S.voice.muted));
+  }, 300);
+
+  // ---------- settings window ----------
+  function drawSettings() {
+    const el = $("mpRules"); if (!el) return;
+    const host = isHost();
+    el.innerHTML = `<div><h2>LOBBY SETTINGS</h2>${OPTIONS.map(([key, label, list]) =>
+      `<label>${label}<select data-k="${key}" ${host ? "" : "disabled"}>${list.map(([v, t]) => `<option value="${v}" ${rules[key] === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>`).join("")}
+      ${host && rules.banned.length ? '<button data-a="unban">UNBAN EVERYONE</button>' : ""}<button data-a="close">CLOSE</button></div>`;
+    el.querySelectorAll("select").forEach((sel) => (sel.onchange = () => {
+      const k = sel.dataset.k; rules[k] = typeof DEFAULTS[k] === "number" ? +sel.value : sel.value; shareRules();
+    }));
+    el.querySelector("[data-a=close]").onclick = () => el.remove();
+    const un = el.querySelector("[data-a=unban]"); if (un) un.onclick = () => { rules.banned = []; shareRules(); drawSettings(); };
+  }
+  function openSettings() {
+    if ($("mpRules")) return;
+    const el = document.createElement("div"); el.id = "mpRules";
+    el.style.cssText = "position:fixed;inset:0;z-index:999;background:#000d;color:#fff;display:flex;overflow:auto;font:15px 'VCR OSD Mono','Share Tech Mono',monospace";
+    document.body.appendChild(el);
+    for (const ev of ["mousedown", "pointerdown", "touchstart", "click"]) el.addEventListener(ev, (e) => e.stopPropagation());
+    if (!$("mpRulesCss")) document.head.insertAdjacentHTML("beforeend", `<style id="mpRulesCss">#mpRules>div{margin:auto;width:min(380px,90vw);display:flex;flex-direction:column;gap:10px;padding:16px;border:2px solid #fff;background:#000}
+      #mpRules h2{font-weight:normal;color:#f7931e;text-align:center}#mpRules label{display:flex;justify-content:space-between;align-items:center;gap:8px}
+      #mpRules select,#mpRules button,.mpCtl button{font:inherit;color:#fff;background:#333;border:2px solid #666;padding:4px;cursor:pointer}
+      .mpCtl{display:flex;gap:3px}.mpCtl button{font-size:10px;padding:2px 4px}.mpCtl button.on{background:#f7931e}</style>`);
+    drawSettings();
+  }
+
+  // ---------- buttons next to each player ----------
+  const rRoom = refreshRoom;
+  refreshRoom = () => {
+    rRoom();
+    const list = $("mpPlayers"); if (!list || !S.me) return;
+    if (!$("mpSet")) {
+      const b = document.createElement("button"); b.id = "mpSet"; b.className = "mpB"; b.onclick = openSettings;
+      list.after(b);
+    }
+    $("mpSet").textContent = isHost() ? "EDIT LOBBY SETTINGS" : "VIEW LOBBY SETTINGS";
+    [...S.peers.values()].forEach((p, i) => {
+      const row = list.children[i + 1]; if (!row) return;           // row 0 is me
+      const ctl = document.createElement("span"); ctl.className = "mpCtl";
+      const add = (text, on, act) => { const b = document.createElement("button"); b.textContent = text; if (on) b.className = "on"; b.onclick = () => { act(); refreshRoom(); }; ctl.appendChild(b); };
+      add("MUTE", muted.has(p.id), () => (muted.has(p.id) ? muted.delete(p.id) : muted.add(p.id)));
+      if (isHost()) {
+        add("SILENCE", rules.silenced.includes(p.id), () => { rules.silenced = rules.silenced.includes(p.id) ? rules.silenced.filter((x) => x !== p.id) : [...rules.silenced, p.id]; shareRules(); });
+        add("KICK", false, () => kick(p.id, false));
+        add("BAN", false, () => kick(p.id, true));
+      }
+      row.appendChild(ctl);
+    });
+    if (S.round && !isHost() && !S.my.night) $("mpWait").textContent = "Waiting room: you join when the next night starts.";
+  };
+  // a fresh lobby starts with the normal settings
+  const rCreate = create, rJoin = joinCode;
+  create = () => { rules = structuredClone(DEFAULTS); muted.clear(); S.round = null; rCreate(); };
+  joinCode = (c) => { rules = structuredClone(DEFAULTS); muted.clear(); S.round = null; rJoin(c); };
+
+  // ================= phones and tablets =================
+  const isTouch = matchMedia("(pointer: coarse)").matches;
+  const PANELS = ["mpLobby", "mpRoom", "mpChatBtn", "mpChatPanel", "mpVoices"];
+  function phoneUi() {
+    if ($("mpPhone") || !$("mpRoom")) return;
+    document.head.insertAdjacentHTML("beforeend", `<style id="mpPhone">
+      #mpChatBtn,#mpChatPanel{z-index:50!important}
+      @media (pointer: coarse){
+        /* out of the small game frame and onto the whole screen, with finger sized buttons */
+        #mpLobby,#mpRoom,#mpChatBtn,#mpChatPanel,#mpVoices{--u:1.5px;position:fixed!important}
+        #mpLobby,#mpRoom{inset:0!important;width:auto!important;height:auto!important;overflow:auto;z-index:40!important;justify-content:safe center!important}
+        #mpChatBtn{top:auto!important;right:8px!important;bottom:calc(8px + env(safe-area-inset-bottom,0px));min-height:44px;font-size:15px!important}
+        #mpChatPanel{top:auto!important;left:8px;right:8px!important;bottom:calc(60px + env(safe-area-inset-bottom,0px));width:auto!important;max-height:65vh;overflow:auto;background:#000;border:2px solid #fff;padding:6px}
+        #mpVoices{left:4px!important;top:4px!important;--u:1px;z-index:45!important}
+        #mpRoom button,#mpLobby button,#mpChatPanel button,#mpSpec button,#mpRules button,#mpRules select{min-height:42px;font-size:15px!important;touch-action:manipulation}
+        #mpQuick{max-height:45vh!important;gap:6px!important}
+        #mpChatPanel input{min-height:42px;font-size:16px!important}
+        .mpCtl button{min-height:36px!important;font-size:12px!important}
+        .mpP{flex-wrap:wrap;gap:6px;max-width:94vw}
+      }
+      #mpTurn{display:none}
+      @media (pointer: coarse) and (orientation: portrait){
+        #mpTurn.on{display:block;position:fixed;top:calc(40px + env(safe-area-inset-top,0px));left:0;right:0;text-align:center;color:#f7931e;font:16px "Share Tech Mono",monospace;pointer-events:none;z-index:30}
+      }</style>`);
+    document.body.insertAdjacentHTML("beforeend", '<div id="mpTurn">Turn your phone sideways for a bigger view</div>');
+    if (isTouch) for (const id of PANELS) if ($(id)) document.body.appendChild($(id));
+  }
+  setInterval(() => { phoneUi(); $("mpTurn")?.classList.toggle("on", !!(S.code && S.my.night)); }, 300);
 
   return api;
 })();
