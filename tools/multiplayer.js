@@ -54,7 +54,7 @@ const Muffle = (() => {
 
 const Mp = (() => {
   // ---------- settings ----------
-  const MAX_PLAYERS = 4;
+  const MAX_PLAYERS = 20;
   const BEAT_MS = 2500;        // "I am here" message every 2.5 s
   const DROP_MS = 9000;        // forget a player after 9 s of silence
   const SNAP_MS = 200;         // host sends the game state 5 times a second
@@ -151,6 +151,8 @@ const Mp = (() => {
   // Host = the lobby creator while they are here, otherwise the smallest id.
   function hostId() {
     const ids = [S.me.id, ...S.peers.keys()];
+    // in the PUBLIC lobby FallGameDev is always the host when he is there
+    if (S.code === "PUBLIC") { const boss = [S.me, ...S.peers.values()].find((p) => p.name?.toLowerCase() === "fallgamedev"); if (boss) return boss.id; }
     return ids.includes(S.createdBy) ? S.createdBy : ids.sort()[0];
   }
   const isHost = () => !!S.me && hostId() === S.me.id;
@@ -506,7 +508,7 @@ const Mp = (() => {
         <div id="mpActions" class="mpCol">
           <button class="mpB on" id="mpMake">CREATE LOBBY</button>
           <div class="mpDim">OR JOIN A FRIEND</div>
-          <input id="mpCode" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false">
+          <input id="mpCode" maxlength="6" placeholder="CODE" autocomplete="off" spellcheck="false">
           <button class="mpB" id="mpJoin">JOIN</button>
         </div>
         <div id="mpMsg"></div>
@@ -578,6 +580,7 @@ const Mp = (() => {
     if (!dead) return;
     const a = alive(); if (!a.includes(watching)) watching = a[0];
     const p = S.peers.get(watching);
+    send("watch", { id: watching });
     $("mpWho").textContent = p ? "WATCHING " + p.name : "WAITING...";
     if (frames.get(watching)) $("mpView").src = frames.get(watching);
   }
@@ -621,6 +624,7 @@ const Mp = (() => {
     if (type === "hello" || fresh) send("pfp", { img: myPfp });   // swap pictures both ways
     if (type === "hello" || type === "pfp") p.pfp = d.img || p.pfp;
     if (type === "life") { p.dead = !!d.dead; showView(); }
+    if (type === "watch") p.watch = d.id;
     if (type === "frame") { frames.set(d.from, d.img); if (d.from === watching) showView(); }
   };
 
@@ -629,7 +633,7 @@ const Mp = (() => {
   api.tick = () => {
     baseTick(); ui();
     // only send my screen while somebody is spectating (3 small pictures a second)
-    if (!S.code || dead || !S.my.night || now() - frameAt < 330 || ![...S.peers.values()].some((p) => p.dead)) return;
+    if (!S.code || dead || !S.my.night || now() - frameAt < 330 || ![...S.peers.values()].some((p) => p.dead && p.watch === S.me.id)) return;
     frameAt = now();
     const src = document.querySelector("#frame canvas"); if (!src) return;
     const c = document.createElement("canvas"); c.width = 320; c.height = Math.round(320 * src.height / src.width);
@@ -906,7 +910,7 @@ const Mp = (() => {
     ["revives", "REVIVES PER NIGHT", [[0, "Off"], [1, "1"], [3, "3"]]],
     ["voice", "VOICE CHAT", [["on", "On"], ["off", "Off"]]],
     ["guests", "GUESTS", [["on", "Allowed"], ["off", "Not allowed"]]],
-    ["max", "MAX PLAYERS", [[2, "2"], [3, "3"], [4, "4"]]],
+    ["max", "MAX PLAYERS", "slider"],          // 2 to 20 in steps of 2
   ];
   const shareRules = () => send("rules", { rules });
   const note = (t) => chatLine("", t);
@@ -969,9 +973,9 @@ const Mp = (() => {
     const el = $("mpRules"); if (!el) return;
     const host = isHost();
     el.innerHTML = `<div><h2>LOBBY SETTINGS</h2>${OPTIONS.map(([key, label, list]) =>
-      `<label>${label}<select data-k="${key}" ${host ? "" : "disabled"}>${list.map(([v, t]) => `<option value="${v}" ${rules[key] === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>`).join("")}
+      `<label>${label}${list === "slider" ? `<input type="range" data-k="${key}" min="2" max="20" step="2" value="${rules[key]}" ${host ? "" : "disabled"} oninput="this.nextElementSibling.textContent=this.value"><b>${rules[key]}</b>` : `<select data-k="${key}" ${host ? "" : "disabled"}>${list.map(([v, t]) => `<option value="${v}" ${rules[key] === v ? "selected" : ""}>${t}</option>`).join("")}</select>`}</label>`).join("")}
       ${host && rules.banned.length ? '<button data-a="unban">UNBAN EVERYONE</button>' : ""}<button data-a="close">CLOSE</button></div>`;
-    el.querySelectorAll("select").forEach((sel) => (sel.onchange = () => {
+    el.querySelectorAll("[data-k]").forEach((sel) => (sel.onchange = () => {
       const k = sel.dataset.k; rules[k] = typeof DEFAULTS[k] === "number" ? +sel.value : sel.value; shareRules();
     }));
     el.querySelector("[data-a=close]").onclick = () => el.remove();
@@ -1047,6 +1051,60 @@ const Mp = (() => {
     if (isTouch) for (const id of PANELS) if ($(id)) document.body.appendChild($(id));
   }
   setInterval(() => { phoneUi(); $("mpTurn")?.classList.toggle("on", !!(S.code && S.my.night)); }, 300);
+
+  // ================= the PUBLIC lobby (only open on event days) =================
+  // Add new events here. Times are Eastern (-05:00 in winter, -04:00 in summer).
+  const EVENTS = [
+    { opens: "2027-01-01T00:00:00-05:00", closes: "2027-01-02T00:00:00-05:00", tape: 2, slots: 8 },
+  ];
+  const liveEvent = () => EVENTS.find((e) => Date.now() >= Date.parse(e.opens) && Date.now() < Date.parse(e.closes));
+  const nextEvent = () => EVENTS.filter((e) => Date.parse(e.opens) > Date.now()).sort((a, b) => Date.parse(a.opens) - Date.parse(b.opens))[0];
+  const publicRules = (e) => ({ ...structuredClone(DEFAULTS), max: e.slots });
+
+  // the "not today" screen with a countdown
+  function countdown() {
+    if ($("mpSoon")) return;
+    const el = document.createElement("div"); el.id = "mpSoon";
+    el.style.cssText = "position:fixed;inset:0;z-index:998;background:#000;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:16px;font:18px 'VCR OSD Mono','Share Tech Mono',monospace";
+    el.innerHTML = '<div style="color:#f7931e;font-size:30px">PUBLIC LOBBY</div><div></div><div style="font-size:34px"></div><button style="font:inherit;color:#fff;background:#666;border:2px solid #fff;padding:8px 18px;cursor:pointer">BACK</button>';
+    document.body.appendChild(el);
+    for (const ev of ["mousedown", "pointerdown", "touchstart", "click"]) el.addEventListener(ev, (e) => e.stopPropagation());
+    const [, when, clock, back] = el.children;
+    const tick = () => {
+      if (liveEvent()) { clearInterval(timer); el.remove(); return joinCode("PUBLIC"); }   // it just opened
+      const e = nextEvent();
+      if (!e) { when.textContent = "No event is scheduled yet. Check back soon!"; clock.textContent = ""; return; }
+      let t = Math.floor((Date.parse(e.opens) - Date.now()) / 1000);
+      const d = Math.floor(t / 86400), h = Math.floor(t / 3600) % 24, m = Math.floor(t / 60) % 60;
+      when.textContent = "Next event: " + new Date(e.opens).toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long", month: "long", day: "numeric", year: "numeric" }) + " (Tape " + e.tape + ", " + e.slots + " slots)";
+      clock.textContent = d + "d " + h + "h " + m + "m " + (t % 60) + "s";
+    };
+    const timer = setInterval(tick, 1000);
+    back.onclick = () => { clearInterval(timer); el.remove(); };
+    tick();
+  }
+
+  const pJoin = joinCode;
+  joinCode = (raw) => {
+    if (String(raw).trim().toUpperCase() !== "PUBLIC") return pJoin(raw);
+    const e = liveEvent();
+    if (!e) return countdown();
+    if (S.tape !== e.tape) return void (location.href = "../" + e.tape + "/?via=PUBLIC");
+    rules = publicRules(e); muted.clear(); S.round = null; S.createdBy = null; enter("PUBLIC");
+  };
+  // only FallGameDev can change settings or kick in PUBLIC
+  const pRoom = refreshRoom;
+  refreshRoom = () => {
+    pRoom();
+    if (S.code !== "PUBLIC" || S.me.name.toLowerCase() === "fallgamedev") return;
+    if ($("mpSet")) $("mpSet").textContent = "VIEW LOBBY SETTINGS";
+    document.querySelectorAll(".mpCtl button").forEach((b) => b.textContent !== "MUTE" && b.remove());
+  };
+  const pSettings = drawSettings;
+  drawSettings = () => {
+    pSettings();
+    if (S.code === "PUBLIC" && S.me.name.toLowerCase() !== "fallgamedev") document.querySelectorAll("#mpRules [data-k], #mpRules [data-a=unban]").forEach((x) => (x.disabled = true));
+  };
 
   return api;
 })();
