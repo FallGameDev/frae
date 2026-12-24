@@ -1106,5 +1106,37 @@ const Mp = (() => {
     if (S.code === "PUBLIC" && S.me.name.toLowerCase() !== "fallgamedev") document.querySelectorAll("#mpRules [data-k], #mpRules [data-a=unban]").forEach((x) => (x.disabled = true));
   };
 
+  // ================= the stream page (public/index.html) =================
+  // It listens in on PUBLIC only. It is never a player and never takes a slot.
+  const obsLinks = new Map();                 // stream page id -> voice connection
+  let obsWatch = null, obsAt = 0;
+  async function obsVoice(id) {
+    const old = obsLinks.get(id);
+    if (!S.voice.stream || (old && !["failed", "closed", "disconnected"].includes(old.connectionState))) return;
+    const c = new RTCPeerConnection({ iceServers: ICE }); obsLinks.set(id, c);
+    S.voice.stream.getTracks().forEach((t) => c.addTrack(t, S.voice.stream));
+    await c.setLocalDescription(await c.createOffer());
+    setTimeout(() => send("obsRtc", { to: id, sdp: c.localDescription }), 1500);   // after the network paths are found
+  }
+  const oMsg = onMsg;
+  onMsg = (type, d) => {
+    if (!String(d.from).startsWith("obs-")) return oMsg(type, d);
+    if (S.code !== "PUBLIC") return;
+    if (type === "obsHello") { obsWatch = d.watch; send("obsHere", { dead, night: !!S.my.night }); obsVoice(d.from); }
+    if (type === "obsRtc" && d.to === S.me.id) obsLinks.get(d.from)?.setRemoteDescription(d.sdp).catch(() => {});
+  };
+  const oSend = send;          // quick chat also carries its words, for the stream page
+  send = (type, data = {}) => oSend(type, type === "quick" ? { ...data, txt: quickText(data) } : data);
+  setInterval(() => {          // my screen, only while the stream is showing me
+    if (S.code !== "PUBLIC" || obsWatch !== S.me.id || dead || !S.my.night || now() - obsAt < 330) return;
+    obsAt = now();
+    const src = document.querySelector("#frame canvas"); if (!src) return;
+    const c = document.createElement("canvas"); c.width = 640; c.height = Math.round(640 * src.height / src.width);
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    send("obsFrame", { img: c.toDataURL("image/jpeg", 0.6) });
+  }, 100);
+  const oRoom = refreshRoom;
+  refreshRoom = () => { oRoom(); if (S.code === "PUBLIC" && $("mpWait") && !S.my.night) $("mpWait").textContent = "PUBLIC is streamed live: screens, voices and chat."; };
+
   return api;
 })();
