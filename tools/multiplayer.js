@@ -1055,7 +1055,8 @@ const Mp = (() => {
   // ================= the PUBLIC lobby (only open on event days) =================
   // Add new events here. Times are Eastern (-05:00 in winter, -04:00 in summer).
   const EVENTS = [
-    { opens: "2027-01-01T00:00:00-05:00", closes: "2027-01-02T00:00:00-05:00", tape: 2, slots: 8 },
+    // opens = people can join, starts = Night 1 begins by itself (3 PM Eastern)
+    { opens: "2027-01-01T14:30:00-05:00", starts: "2027-01-01T15:00:00-05:00", closes: "2027-01-02T00:00:00-05:00", tape: 2, slots: 8 },
   ];
   const liveEvent = () => EVENTS.find((e) => Date.now() >= Date.parse(e.opens) && Date.now() < Date.parse(e.closes));
   const nextEvent = () => EVENTS.filter((e) => Date.parse(e.opens) > Date.now()).sort((a, b) => Date.parse(a.opens) - Date.parse(b.opens))[0];
@@ -1137,6 +1138,40 @@ const Mp = (() => {
   }, 100);
   const oRoom = refreshRoom;
   refreshRoom = () => { oRoom(); if (S.code === "PUBLIC" && $("mpWait") && !S.my.night) $("mpWait").textContent = "PUBLIC is streamed live: screens, voices and chat."; };
+
+  // ================= PUBLIC runs itself =================
+  let pubLevel = 1, pubBegun = false, pubNextAt = 0, pubIdle = 0, pubIn = 0;
+  const playing = () => S.my.night || [...S.peers.values()].some((p) => p.night);
+  function pubStart(level) {
+    pubBegun = true; pubNextAt = 0; pubIdle = 0; pubLevel = S.night = level;
+    $("mpStart").onclick();                       // the same thing the host's button does
+  }
+  // the game calls this after 6 AM. true = stay put, the next night is coming
+  api.won = (level) => {
+    if (S.code !== "PUBLIC" || level >= 6) return false;
+    pubLevel = level + 1; pubNextAt = now() + 1500;   // a moment so everyone has finished 6 AM
+    return true;
+  };
+  setInterval(() => {
+    if (S.code !== "PUBLIC") { pubBegun = false; pubNextAt = 0; pubLevel = 1; pubIdle = 0; pubIn = 0; return; }
+    if (!pubIn) pubIn = now();
+    const e = liveEvent(); if (!e) return;
+    const left = Math.ceil((Date.parse(e.starts) - Date.now()) / 1000);
+    if ($("mpStart")) $("mpStart").style.display = "none";          // nobody starts it by hand
+    if ($("mpWait") && !S.my.night) $("mpWait").textContent = left > 0
+      ? "Night 1 starts in " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") : "Waiting for the next night...";
+    if (playing()) { pubBegun = true; pubIdle = 0; }
+    // wait a few seconds after joining, to hear whether a night is already running
+    if (!isHost() || left > 0 || now() - pubIn < 6000) return;
+    if (pubNextAt) { if (now() >= pubNextAt) pubStart(pubLevel); }
+    else if (!pubBegun) pubStart(1);
+    else if (!playing()) {                        // everyone got caught: try that night again
+      pubIdle = pubIdle || now();
+      if (now() - pubIdle > 20000) pubStart(pubLevel);
+    }
+  }, 500);
+  const autoMsg = onMsg;
+  onMsg = (type, d) => { if (type === "start" || type === "late") { pubLevel = d.level; pubBegun = true; pubNextAt = 0; } autoMsg(type, d); };
 
   return api;
 })();
