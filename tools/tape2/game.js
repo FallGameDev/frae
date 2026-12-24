@@ -2084,7 +2084,7 @@ class Game {
 
   nightWon() {
     const L = this.level, n = this.n;
-    if (Mp.active) return this.showTitle();              // multiplayer: no solo progress, back to the lobby
+    if (Mp.active) return Mp.won(L) ? undefined : this.showTitle();   // multiplayer: no solo progress (PUBLIC goes to the next night)
     if (L <= 6) this.unlock("night" + L);
     if (n && n.battery >= 50) this.unlock("battery");
     // Story Mode: the database adds EXP; nights 1-4 go straight to the pop-up, 5+ show their ending first
