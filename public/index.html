@@ -19,7 +19,7 @@ main,aside{display:flex;flex-direction:column;gap:1vh;min-height:0}
 #note{font-size:1.5vh;color:#999}
 </style></head><body>
 <main><div id="title">FRAE 2 PUBLIC</div><div id="screen"><img id="view" alt="" hidden><div id="wait">Loading...</div></div><div id="people"></div></main>
-<aside><div id="chat"></div><div id="note"></div></aside>
+<aside><div id="chat"></div><div id="note"></div><div id="dl"></div></aside>
 <script src="../tools/global.js"></script>
 <script>
 // Address options: ?ytkey=YOUR_YOUTUBE_API_KEY  (&video=VIDEO_ID)  (&twitch=channel)
@@ -71,10 +71,14 @@ async function youtube() {
     let video = OPT.get("video");
     if (!video) {
       const channel = (await yt("channels?part=id&forHandle=@FallGameDev")).items[0].id;
-      video = (await yt("search?part=id&type=video&eventType=live&channelId=" + channel)).items[0]?.id.videoId;
+      // a live stream first, then a scheduled one (its waiting room has chat too)
+      for (const type of ["live", "upcoming"]) {
+        video = (await yt("search?part=id&type=video&eventType=" + type + "&channelId=" + channel)).items[0]?.id.videoId;
+        if (video) break;
+      }
     }
     if (video) chatId = (await yt("videos?part=liveStreamingDetails&id=" + video)).items[0]?.liveStreamingDetails?.activeLiveChatId;
-    if (!chatId) throw new Error("not live yet");
+    if (!chatId) throw new Error("no live or scheduled stream found");
     $("note").textContent = "";
     for (;;) {
       const r = await yt("liveChat/messages?part=snippet,authorDetails&liveChatId=" + chatId + (page && "&pageToken=" + page));
@@ -160,9 +164,79 @@ function people() {
   }));
 }
 
+// ---------- the recording: one MP4, one player after another, no cuts ----------
+// Only the FallGameDev account can read the files (see supabase/recordings.sql).
+const say = (t) => ($("dl").textContent = t);
+const api = async (path, opts = {}) => {
+  const r = await fetch(CLOUD_CONFIG.url + "/storage/v1/object/" + path, { ...opts, headers: { apikey: CLOUD_CONFIG.key, Authorization: "Bearer " + (await Cloud.token()), "Content-Type": "application/json" } });
+  if (!r.ok) throw new Error("storage error " + r.status);
+  return r;
+};
+async function list(prefix) {
+  const all = [];
+  for (let offset = 0; ; offset += 100) {
+    const page = await (await api("list/recordings", { method: "POST", body: JSON.stringify({ prefix, limit: 100, offset, sortBy: { column: "name", order: "asc" } }) })).json();
+    all.push(...page.map((x) => x.name));
+    if (page.length < 100) return all;
+  }
+}
+function save(data, name) {
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([data], { type: "video/mp4" })), download: name });
+  document.body.appendChild(a); a.click(); a.remove();
+}
+const FF = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd/";
+async function ffmpeg() {
+  if (!window.createFFmpegCore) await new Promise((ok, no) => document.head.appendChild(Object.assign(document.createElement("script"), { src: FF + "ffmpeg-core.js", onload: ok, onerror: no })));
+  return createFFmpegCore({ mainScriptUrlOrBlob: FF + "ffmpeg-core.js#" + btoa(JSON.stringify({ wasmURL: FF + "ffmpeg-core.wasm", workerURL: "" })) });
+}
+let downloading = false;
+async function download() {
+  if (downloading) return;
+  Cloud.loadSession();
+  if (!Cloud.signedIn()) { $("dl").innerHTML = '<a style="color:#f7931e" href="../?account">Host: sign in to get the recording</a>'; return; }
+  downloading = true;
+  try {
+    const day = (await list("")).sort().pop();           // the newest event
+    if (!day) return say("No recording yet.");
+    // folder names are start_player_name. Group by player, in the order they first joined.
+    const players = new Map();
+    for (const f of (await list(day + "/")).sort()) { const id = f.split("_")[1]; players.set(id, [...(players.get(id) || []), f]); }
+    say("Downloading the recording...");
+    const core = await ffmpeg(), done = [];
+    for (const folders of players.values()) for (const folder of folders) {
+      const parts = [];
+      for (const n of await list(day + "/" + folder + "/")) parts.push(await (await api("authenticated/recordings/" + day + "/" + folder + "/" + n)).arrayBuffer());
+      if (!parts.length) continue;
+      say("Joining: " + folder.split("_")[2]);
+      core.FS.writeFile("in.mp4", new Uint8Array(await new Blob(parts).arrayBuffer()));   // parts of one recording just stack
+      const out = done.length + ".ts";
+      core.exec("-i", "in.mp4", "-c", "copy", "-f", "mpegts", out); core.reset();
+      core.FS.unlink("in.mp4"); done.push(out);
+    }
+    if (!done.length) return say("No recording yet.");
+    say("Making the MP4...");
+    core.exec("-i", "concat:" + done.join("|"), "-c", "copy", "-bsf:a", "aac_adtstoasc", "all.mp4");
+    save(core.FS.readFile("all.mp4"), "frae2-public-" + day.replace("/", "") + ".mp4");
+    say("Downloaded!");
+  } catch (e) {
+    $("dl").innerHTML = "";
+    $("dl").append("Recording: " + (e.message || e) + " ");
+    $("dl").append(Object.assign(document.createElement("button"), { textContent: "TRY AGAIN", onclick: download }));
+  } finally { downloading = false; }
+}
+// the stream is over when the lobby has been empty for 3 minutes after people played
+let played = false, emptySince = 0;
+setInterval(() => {
+  if (living().length) played = true;
+  if (!played || players.size) return (emptySince = 0);
+  emptySince = emptySince || Date.now();
+  if (Date.now() - emptySince > 180000) { played = false; download(); }
+}, 1000);
+
 // ---------- wait for the scheduled night, then join ----------
 function start() {
   const now = Date.now(), live = EVENTS.some((e) => now >= Date.parse(e.opens) && now < Date.parse(e.closes));
+  if (!live) download();                      // opened after (or between) events
   if (live) {
     $("wait").textContent = "Waiting for players...";
     if (!OPT.get("ytkey")) youtube();
