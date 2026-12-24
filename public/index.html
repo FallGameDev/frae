@@ -24,6 +24,8 @@ main,aside{display:flex;flex-direction:column;gap:1vh;min-height:0}
 <script>
 // Address options: ?ytkey=YOUR_YOUTUBE_API_KEY  (&video=VIDEO_ID)  (&twitch=channel)
 const OPT = new URLSearchParams(location.search);
+// used when the address has no ?ytkey= (it is public, so keep it locked to this website in Google Cloud)
+const YTKEY = OPT.get("ytkey") || "AIzaSyCItzYjjGxniT2W8cx2vTd-q_J4g5gdl_M";
 // keep the same as EVENTS in tools/multiplayer.js
 const EVENTS = [{ opens: "2027-01-01T14:30:00-05:00", closes: "2027-01-02T00:00:00-05:00" }];
 const ME = "obs-" + Math.random().toString(36).slice(2, 9);
@@ -61,9 +63,9 @@ function twitch() {
 }
 
 // ---------- YouTube: needs a free YouTube Data API key ----------
-const yt = async (path) => { const r = await fetch("https://www.googleapis.com/youtube/v3/" + path + "&key=" + OPT.get("ytkey")); if (!r.ok) throw new Error(r.status); return r.json(); };
+const yt = async (path) => { const r = await fetch("https://www.googleapis.com/youtube/v3/" + path + "&key=" + YTKEY); if (!r.ok) throw new Error(r.status); return r.json(); };
 async function youtube() {
-  if (!OPT.get("ytkey")) return ($("note").textContent = "YouTube chat is off: add ?ytkey= to the address.");
+  if (!YTKEY) return ($("note").textContent = "YouTube chat is off: add ?ytkey= to the address.");
   let chatId = null, page = "", first = true, wait = 10000;
   try {
     let video = OPT.get("video");
@@ -163,6 +165,7 @@ function start() {
   const now = Date.now(), live = EVENTS.some((e) => now >= Date.parse(e.opens) && now < Date.parse(e.closes));
   if (live) {
     $("wait").textContent = "Waiting for players...";
+    if (!OPT.get("ytkey")) youtube();
     connect(); setInterval(tick, 500); setInterval(people, 150);
     setInterval(() => { send("obsHello", { watch: watching }); wsSend("phoenix", "heartbeat", {}); }, 5000);
     return;
@@ -175,5 +178,5 @@ function start() {
     : "No event is scheduled yet.";
   setTimeout(start, 1000);
 }
-start(); twitch(); youtube();
+start(); twitch(); if (OPT.get("ytkey")) youtube();
 </script></body></html>
