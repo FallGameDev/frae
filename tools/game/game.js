@@ -1581,7 +1581,7 @@ class Game {
 
   nightWon() {
     const L = this.level;
-    if (Mp.active) return this.showTitle();              // multiplayer: no solo progress, back to the lobby
+    if (Mp.active) return Mp.won(L) ? undefined : this.showTitle();   // multiplayer: no solo progress (PUBLIC goes to the next night)
     // achievements for surviving
     if (L <= 6) this.unlock("night" + L);
     if (this.n && this.n.power >= 300) this.unlock("frugal");
