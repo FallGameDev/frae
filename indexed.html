@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>FRAE 2 PUBLIC stream</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* made for a 1920x1080 OBS browser source */
+*{box-sizing:border-box;margin:0}
+body{height:100vh;overflow:hidden;background:#000;color:#fff;font:2vh "VCR OSD Mono",monospace;display:grid;grid-template-columns:1fr 28vw;gap:1vw;padding:1vw}
+@font-face{font-family:"VCR OSD Mono";src:url(../2/assets/fonts/VCR_OSD_MONO.ttf)}
+main,aside{display:flex;flex-direction:column;gap:1vh;min-height:0}
+#title{color:#f7931e;font-size:3.5vh}
+#screen{flex:1;min-height:0;border:3px solid #fff;display:flex;align-items:center;justify-content:center;position:relative;text-align:center}
+#view{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#people{display:flex;flex-wrap:wrap;gap:.6vw}
+.p{border:3px solid #fff;padding:.5vh .6vw;display:flex;gap:.5vw;align-items:center}
+.p img{width:3.5vh;height:3.5vh}.p.talk{border-color:#f7931e;background:#3a2200}
+#chat{flex:1;overflow:hidden;border:3px solid #fff;padding:1vh;display:flex;flex-direction:column;justify-content:flex-end}
+#chat div{margin-top:.8vh;overflow-wrap:anywhere}
+.twitch b{color:#a970ff}.youtube b{color:#ff3b3b}.frae b{color:#ffb020}
+#note{font-size:1.5vh;color:#999}
+</style></head><body>
+<main><div id="title">FRAE 2 PUBLIC</div><div id="screen"><img id="view" alt="" hidden><div id="wait">Loading...</div></div><div id="people"></div></main>
+<aside><div id="chat"></div><div id="note"></div></aside>
+<script src="../tools/global.js"></script>
+<script>
+// Address options: ?ytkey=YOUR_YOUTUBE_API_KEY  (&video=VIDEO_ID)  (&twitch=channel)
+const OPT = new URLSearchParams(location.search);
+// keep the same as EVENTS in tools/multiplayer.js
+const EVENTS = [{ opens: "2027-01-01T00:00:00-05:00", closes: "2027-01-02T00:00:00-05:00" }];
+const ME = "obs-" + Math.random().toString(36).slice(2, 9);
+const $ = (id) => document.getElementById(id);
+const players = new Map();          // id -> { name, dead, night, frame, pfp, seen, audio, level }
+let ws, topic = "realtime:frae-lobby-PUBLIC", ref = 0, watching = null, since = 0, silenced = [];
+
+// ---------- chat: messages with bad words are not shown at all ----------
+const OK = ["ass", "kickass"];      // these are fine
+const BAD = JSON.parse(atob("WyIyZzFjIiwgIjIgZ2lybHMgMSBjdXAiLCAiYWNyb3RvbW9waGlsaWEiLCAiYWxhYmFtYSBob3QgcG9ja2V0IiwgImFsYXNrYW4gcGlwZWxpbmUiLCAiYW5hbCIsICJhbmlsaW5ndXMiLCAiYW51cyIsICJhcGVzaGl0IiwgImFyc2Vob2xlIiwgImFzcyIsICJhc3Nob2xlIiwgImFzc211bmNoIiwgImF1dG8gZXJvdGljIiwgImF1dG9lcm90aWMiLCAiYmFiZWxhbmQiLCAiYmFieSBiYXR0ZXIiLCAiYmFieSBqdWljZSIsICJiYWxsIGdhZyIsICJiYWxsIGdyYXZ5IiwgImJhbGwga2lja2luZyIsICJiYWxsIGxpY2tpbmciLCAiYmFsbCBzYWNrIiwgImJhbGwgc3Vja2luZyIsICJiYW5nYnJvcyIsICJiYW5nYnVzIiwgImJhcmViYWNrIiwgImJhcmVseSBsZWdhbCIsICJiYXJlbmFrZWQiLCAiYmFzdGFyZCIsICJiYXN0YXJkbyIsICJiYXN0aW5hZG8iLCAiYmJ3IiwgImJkc20iLCAiYmVhbmVyIiwgImJlYW5lcnMiLCAiYmVhdmVyIGNsZWF2ZXIiLCAiYmVhdmVyIGxpcHMiLCAiYmVhc3RpYWxpdHkiLCAiYmVzdGlhbGl0eSIsICJiaWcgYmxhY2siLCAiYmlnIGJyZWFzdHMiLCAiYmlnIGtub2NrZXJzIiwgImJpZyB0aXRzIiwgImJpbWJvcyIsICJiaXJkbG9jayIsICJiaXRjaCIsICJiaXRjaGVzIiwgImJsYWNrIGNvY2siLCAiYmxvbmRlIGFjdGlvbiIsICJibG9uZGUgb24gYmxvbmRlIGFjdGlvbiIsICJibG93am9iIiwgImJsb3cgam9iIiwgImJsb3cgeW91ciBsb2FkIiwgImJsdWUgd2FmZmxlIiwgImJsdW1wa2luIiwgImJvbGxvY2tzIiwgImJvbmRhZ2UiLCAiYm9uZXIiLCAiYm9vYiIsICJib29icyIsICJib290eSBjYWxsIiwgImJyb3duIHNob3dlcnMiLCAiYnJ1bmV0dGUgYWN0aW9uIiwgImJ1a2tha2UiLCAiYnVsbGR5a2UiLCAiYnVsbGV0IHZpYmUiLCAiYnVsbHNoaXQiLCAiYnVuZyBob2xlIiwgImJ1bmdob2xlIiwgImJ1c3R5IiwgImJ1dHQiLCAiYnV0dGNoZWVrcyIsICJidXR0aG9sZSIsICJjYW1lbCB0b2UiLCAiY2FtZ2lybCIsICJjYW1zbHV0IiwgImNhbXdob3JlIiwgImNhcnBldCBtdW5jaGVyIiwgImNhcnBldG11bmNoZXIiLCAiY2hvY29sYXRlIHJvc2VidWRzIiwgImNpYWxpcyIsICJjaXJjbGVqZXJrIiwgImNsZXZlbGFuZCBzdGVhbWVyIiwgImNsaXQiLCAiY2xpdG9yaXMiLCAiY2xvdmVyIGNsYW1wcyIsICJjbHVzdGVyZnVjayIsICJjb2NrIiwgImNvY2tzIiwgImNvcHJvbGFnbmlhIiwgImNvcHJvcGhpbGlhIiwgImNvcm5ob2xlIiwgImNvb24iLCAiY29vbnMiLCAiY3JlYW1waWUiLCAiY3VtIiwgImN1bW1pbmciLCAiY3Vtc2hvdCIsICJjdW1zaG90cyIsICJjdW5uaWxpbmd1cyIsICJjdW50IiwgImRhcmtpZSIsICJkYXRlIHJhcGUiLCAiZGF0ZXJhcGUiLCAiZGVlcCB0aHJvYXQiLCAiZGVlcHRocm9hdCIsICJkZW5kcm9waGlsaWEiLCAiZGljayIsICJkaWxkbyIsICJkaW5nbGViZXJyeSIsICJkaW5nbGViZXJyaWVzIiwgImRpcnR5IHBpbGxvd3MiLCAiZGlydHkgc2FuY2hleiIsICJkb2dnaWUgc3R5bGUiLCAiZG9nZ2llc3R5bGUiLCAiZG9nZ3kgc3R5bGUiLCAiZG9nZ3lzdHlsZSIsICJkb2cgc3R5bGUiLCAiZG9sY2V0dCIsICJkb21pbmF0aW9uIiwgImRvbWluYXRyaXgiLCAiZG9tbWVzIiwgImRvbmtleSBwdW5jaCIsICJkb3VibGUgZG9uZyIsICJkb3VibGUgcGVuZXRyYXRpb24iLCAiZHAgYWN0aW9uIiwgImRyeSBodW1wIiwgImR2ZGEiLCAiZWF0IG15IGFzcyIsICJlY2NoaSIsICJlamFjdWxhdGlvbiIsICJlcm90aWMiLCAiZXJvdGlzbSIsICJlc2NvcnQiLCAiZXVudWNoIiwgImZhZyIsICJmYWdnb3QiLCAiZmVjYWwiLCAiZmVsY2giLCAiZmVsbGF0aW8iLCAiZmVsdGNoIiwgImZlbWFsZSBzcXVpcnRpbmciLCAiZmVtZG9tIiwgImZpZ2dpbmciLCAiZmluZ2VyYmFuZyIsICJmaW5nZXJpbmciLCAiZmlzdGluZyIsICJmb290IGZldGlzaCIsICJmb290am9iIiwgImZyb3R0aW5nIiwgImZ1Y2siLCAiZnVjayBidXR0b25zIiwgImZ1Y2tpbiIsICJmdWNraW5nIiwgImZ1Y2t0YXJkcyIsICJmdWRnZSBwYWNrZXIiLCAiZnVkZ2VwYWNrZXIiLCAiZnV0YW5hcmkiLCAiZ2FuZ2JhbmciLCAiZ2FuZyBiYW5nIiwgImdheSBzZXgiLCAiZ2VuaXRhbHMiLCAiZ2lhbnQgY29jayIsICJnaXJsIG9uIiwgImdpcmwgb24gdG9wIiwgImdpcmxzIGdvbmUgd2lsZCIsICJnb2F0Y3giLCAiZ29hdHNlIiwgImdvZCBkYW1uIiwgImdva2t1biIsICJnb2xkZW4gc2hvd2VyIiwgImdvb2Rwb29wIiwgImdvbyBnaXJsIiwgImdvcmVnYXNtIiwgImdyb3BlIiwgImdyb3VwIHNleCIsICJnLXNwb3QiLCAiZ3VybyIsICJoYW5kIGpvYiIsICJoYW5kam9iIiwgImhhcmQgY29yZSIsICJoYXJkY29yZSIsICJoZW50YWkiLCAiaG9tb2Vyb3RpYyIsICJob25rZXkiLCAiaG9va2VyIiwgImhvcm55IiwgImhvdCBjYXJsIiwgImhvdCBjaGljayIsICJob3cgdG8ga2lsbCIsICJob3cgdG8gbXVyZGVyIiwgImh1Z2UgZmF0IiwgImh1bXBpbmciLCAiaW5jZXN0IiwgImludGVyY291cnNlIiwgImphY2sgb2ZmIiwgImphaWwgYmFpdCIsICJqYWlsYmFpdCIsICJqZWxseSBkb251dCIsICJqZXJrIG9mZiIsICJqaWdhYm9vIiwgImppZ2dhYm9vIiwgImppZ2dlcmJvbyIsICJqaXp6IiwgImp1Z2dzIiwgImtpa2UiLCAia2luYmFrdSIsICJraW5rc3RlciIsICJraW5reSIsICJrbm9iYmluZyIsICJsZWF0aGVyIHJlc3RyYWludCIsICJsZWF0aGVyIHN0cmFpZ2h0IGphY2tldCIsICJsZW1vbiBwYXJ0eSIsICJsaXZlc2V4IiwgImxvbGl0YSIsICJsb3ZlbWFraW5nIiwgIm1ha2UgbWUgY29tZSIsICJtYWxlIHNxdWlydGluZyIsICJtYXN0dXJiYXRlIiwgIm1hc3R1cmJhdGluZyIsICJtYXN0dXJiYXRpb24iLCAibWVuYWdlIGEgdHJvaXMiLCAibWlsZiIsICJtaXNzaW9uYXJ5IHBvc2l0aW9uIiwgIm1vbmciLCAibW90aGVyZnVja2VyIiwgIm1vdW5kIG9mIHZlbnVzIiwgIm1yIGhhbmRzIiwgIm11ZmYgZGl2ZXIiLCAibXVmZmRpdmluZyIsICJuYW1ibGEiLCAibmF3YXNoaSIsICJuZWdybyIsICJuZW9uYXppIiwgIm5pZ2dhIiwgIm5pZ2dlciIsICJuaWcgbm9nIiwgIm5pbXBob21hbmlhIiwgIm5pcHBsZSIsICJuaXBwbGVzIiwgIm5zZnciLCAibnNmdyBpbWFnZXMiLCAibnVkZSIsICJudWRpdHkiLCAibnV0dGVuIiwgIm55bXBobyIsICJueW1waG9tYW5pYSIsICJvY3RvcHVzc3kiLCAib21vcmFzaGkiLCAib25lIGN1cCB0d28gZ2lybHMiLCAib25lIGd1eSBvbmUgamFyIiwgIm9yZ2FzbSIsICJvcmd5IiwgInBhZWRvcGhpbGUiLCAicGFraSIsICJwYW50aWVzIiwgInBhbnR5IiwgInBlZG9iZWFyIiwgInBlZG9waGlsZSIsICJwZWdnaW5nIiwgInBlbmlzIiwgInBob25lIHNleCIsICJwaWVjZSBvZiBzaGl0IiwgInBpa2V5IiwgInBpc3NpbmciLCAicGlzcyBwaWciLCAicGlzc3BpZyIsICJwbGF5Ym95IiwgInBsZWFzdXJlIGNoZXN0IiwgInBvbGUgc21va2VyIiwgInBvbnlwbGF5IiwgInBvb2YiLCAicG9vbiIsICJwb29udGFuZyIsICJwdW5hbnkiLCAicG9vcCBjaHV0ZSIsICJwb29wY2h1dGUiLCAicG9ybiIsICJwb3JubyIsICJwb3Jub2dyYXBoeSIsICJwcmluY2UgYWxiZXJ0IHBpZXJjaW5nIiwgInB0aGMiLCAicHViZXMiLCAicHVzc3kiLCAicXVlYWYiLCAicXVlZWYiLCAicXVpbSIsICJyYWdoZWFkIiwgInJhZ2luZyBib25lciIsICJyYXBlIiwgInJhcGluZyIsICJyYXBpc3QiLCAicmVjdHVtIiwgInJldmVyc2UgY293Z2lybCIsICJyaW1qb2IiLCAicmltbWluZyIsICJyb3N5IHBhbG0iLCAicm9zeSBwYWxtIGFuZCBoZXIgNSBzaXN0ZXJzIiwgInJ1c3R5IHRyb21ib25lIiwgInNhZGlzbSIsICJzYW50b3J1bSIsICJzY2F0IiwgInNjaGxvbmciLCAic2Npc3NvcmluZyIsICJzZW1lbiIsICJzZXgiLCAic2V4Y2FtIiwgInNleG8iLCAic2V4eSIsICJzZXh1YWwiLCAic2V4dWFsbHkiLCAic2V4dWFsaXR5IiwgInNoYXZlZCBiZWF2ZXIiLCAic2hhdmVkIHB1c3N5IiwgInNoZW1hbGUiLCAic2hpYmFyaSIsICJzaGl0IiwgInNoaXRibGltcCIsICJzaGl0dHkiLCAic2hvdGEiLCAic2hyaW1waW5nIiwgInNrZWV0IiwgInNsYW50ZXllIiwgInNsdXQiLCAicyZtIiwgInNtdXQiLCAic25hdGNoIiwgInNub3diYWxsaW5nIiwgInNvZG9taXplIiwgInNvZG9teSIsICJzcGFzdGljIiwgInNwaWMiLCAic3Bsb29nZSIsICJzcGxvb2dlIG1vb3NlIiwgInNwb29nZSIsICJzcHJlYWQgbGVncyIsICJzcHVuayIsICJzdHJhcCBvbiIsICJzdHJhcG9uIiwgInN0cmFwcGFkbyIsICJzdHJpcCBjbHViIiwgInN0eWxlIGRvZ2d5IiwgInN1Y2siLCAic3Vja3MiLCAic3VpY2lkZSBnaXJscyIsICJzdWx0cnkgd29tZW4iLCAic3dhc3Rpa2EiLCAic3dpbmdlciIsICJ0YWludGVkIGxvdmUiLCAidGFzdGUgbXkiLCAidGVhIGJhZ2dpbmciLCAidGhyZWVzb21lIiwgInRocm9hdGluZyIsICJ0aHVtYnppbGxhIiwgInRpZWQgdXAiLCAidGlnaHQgd2hpdGUiLCAidGl0IiwgInRpdHMiLCAidGl0dGllcyIsICJ0aXR0eSIsICJ0b25ndWUgaW4gYSIsICJ0b3BsZXNzIiwgInRvc3NlciIsICJ0b3dlbGhlYWQiLCAidHJhbm55IiwgInRyaWJhZGlzbSIsICJ0dWIgZ2lybCIsICJ0dWJnaXJsIiwgInR1c2h5IiwgInR3YXQiLCAidHdpbmsiLCAidHdpbmtpZSIsICJ0d28gZ2lybHMgb25lIGN1cCIsICJ1bmRyZXNzaW5nIiwgInVwc2tpcnQiLCAidXJldGhyYSBwbGF5IiwgInVyb3BoaWxpYSIsICJ2YWdpbmEiLCAidmVudXMgbW91bmQiLCAidmlhZ3JhIiwgInZpYnJhdG9yIiwgInZpb2xldCB3YW5kIiwgInZvcmFyZXBoaWxpYSIsICJ2b3lldXIiLCAidm95ZXVyd2ViIiwgInZveXVlciIsICJ2dWx2YSIsICJ3YW5rIiwgIndldGJhY2siLCAid2V0IGRyZWFtIiwgIndoaXRlIHBvd2VyIiwgIndob3JlIiwgIndvcmxkc2V4IiwgIndyYXBwaW5nIG1lbiIsICJ3cmlua2xlZCBzdGFyZmlzaCIsICJ4eCIsICJ4eHgiLCAieWFvaSIsICJ5ZWxsb3cgc2hvd2VycyIsICJ5aWZmeSIsICJ6b29waGlsaWEiLCAiXHVkODNkXHVkZDk1IiwgImNyYXAiLCAiZGFtbiIsICJoZWxsIiwgInd0ZiIsICJzdGZ1IiwgImR1bWJhc3MiXQ==")).filter((w) => !OK.includes(w));
+const BADRE = new RegExp("\\b(" + BAD.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")(s|es|ing|ed|er)?\\b", "i");
+const LEET = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s" };
+const dirty = (t) => {
+  const low = t.toLowerCase(), plain = low.replace(/[013457@$]/g, (c) => LEET[c]);
+  const joined = plain.replace(/\b(\w)[\s.\-_*]+(?=\w\b)/g, "$1");     // s p a c e d out
+  return [low, plain, joined].some((x) => BADRE.test(x));
+};
+function chat(src, name, text) {
+  if (!text || dirty(text) || dirty(name)) return;
+  const d = document.createElement("div"), b = document.createElement("b");
+  d.className = src; b.textContent = (src === "frae" ? "" : "@") + name + ": "; d.append(b, text);
+  $("chat").appendChild(d); while ($("chat").children.length > 40) $("chat").firstChild.remove();
+}
+
+// ---------- Twitch: reading chat needs no login ----------
+function twitch() {
+  const t = new WebSocket("wss://irc-ws.chat.twitch.tv:443");
+  t.onopen = () => ["CAP REQ :twitch.tv/tags", "NICK justinfan" + (1000 + Math.random() * 9000 | 0), "JOIN #" + (OPT.get("twitch") || "fallgamedev")].forEach((l) => t.send(l));
+  t.onmessage = (e) => e.data.split("\r\n").forEach((line) => {
+    if (line.startsWith("PING")) return t.send("PONG :tmi.twitch.tv");
+    const m = line.match(/^(?:@(\S+) )?:(\w+)!\S+ PRIVMSG #\S+ :(.*)$/);
+    if (m) chat("twitch", (m[1]?.match(/display-name=([^;]*)/) || [])[1] || m[2], m[3]);
+  });
+  t.onclose = () => setTimeout(twitch, 5000);
+}
+
+// ---------- YouTube: needs a free YouTube Data API key ----------
+const yt = async (path) => { const r = await fetch("https://www.googleapis.com/youtube/v3/" + path + "&key=" + OPT.get("ytkey")); if (!r.ok) throw new Error(r.status); return r.json(); };
+async function youtube() {
+  if (!OPT.get("ytkey")) return ($("note").textContent = "YouTube chat is off: add ?ytkey= to the address.");
+  let chatId = null, page = "", first = true, wait = 10000;
+  try {
+    let video = OPT.get("video");
+    if (!video) {
+      const channel = (await yt("channels?part=id&forHandle=@FallGameDev")).items[0].id;
+      video = (await yt("search?part=id&type=video&eventType=live&channelId=" + channel)).items[0]?.id.videoId;
+    }
+    if (video) chatId = (await yt("videos?part=liveStreamingDetails&id=" + video)).items[0]?.liveStreamingDetails?.activeLiveChatId;
+    if (!chatId) throw new Error("not live yet");
+    $("note").textContent = "";
+    for (;;) {
+      const r = await yt("liveChat/messages?part=snippet,authorDetails&liveChatId=" + chatId + (page && "&pageToken=" + page));
+      if (!first) r.items.forEach((m) => chat("youtube", m.authorDetails.displayName.replace(/^@/, ""), m.snippet.displayMessage));
+      first = false; page = r.nextPageToken;
+      await new Promise((go) => setTimeout(go, Math.max(wait, r.pollingIntervalMillis)));   // 10 s saves API quota
+    }
+  } catch (e) {
+    $("note").textContent = "YouTube chat: " + e.message + ". Trying again in 5 minutes.";
+    setTimeout(youtube, 300000);       // searching costs a lot of quota, so not too often
+  }
+}
+
+// ---------- the game lobby ----------
+const wsSend = (t, event, payload) => ws?.readyState === 1 && ws.send(JSON.stringify({ topic: t, event, payload, ref: String(++ref) }));
+const send = (event, data) => wsSend(topic, "broadcast", { type: "broadcast", event, payload: { ...data, from: ME, name: "stream" } });
+function connect() {
+  ws = new WebSocket(CLOUD_CONFIG.url.replace(/^http/, "ws") + "/realtime/v1/websocket?apikey=" + CLOUD_CONFIG.key + "&vsn=1.0.0");
+  ws.onopen = () => wsSend(topic, "phx_join", { config: { broadcast: { self: false, ack: false }, presence: { key: "" }, postgres_changes: [], private: false }, access_token: CLOUD_CONFIG.key });
+  ws.onclose = () => setTimeout(connect, 3000);
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.event === "broadcast") onGame(m.payload.event, m.payload.payload); };
+}
+async function onGame(type, d) {
+  if (String(d.from).startsWith("obs-")) return;
+  if (type === "rules") silenced = [...(d.rules.silenced || []), ...(d.rules.banned || [])];
+  if (type === "kick") return drop(d.to);
+  let p = players.get(d.from);
+  if (!p) players.set(d.from, (p = { dead: false, night: false }));
+  p.name = d.name; p.seen = Date.now();
+  if (type === "obsHere") { p.dead = d.dead; p.night = d.night; }
+  if (type === "life") p.dead = d.dead;
+  if (type === "start") players.forEach((x) => (x.dead = false));
+  if (type === "pfp" && /^data:image\/(jpeg|png);base64,/.test(d.img)) p.pfp = d.img;
+  if (type === "obsFrame") { p.frame = d.img; p.night = true; if (d.from === watching) show(); }
+  if ((type === "chat" || type === "quick") && !silenced.includes(d.from)) chat("frae", d.name, type === "chat" ? String(d.text ?? d.msg ?? "") : d.txt);
+  if (type === "obsRtc" && d.to === ME) {
+    p.pc?.close();
+    const pc = (p.pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] }));
+    pc.ontrack = (ev) => listen(p, ev.streams[0]);
+    await pc.setRemoteDescription(d.sdp); await pc.setLocalDescription(await pc.createAnswer());
+    setTimeout(() => send("obsRtc", { to: d.from, sdp: pc.localDescription }), 1500);
+  }
+}
+function drop(id) { const p = players.get(id); if (p) { p.pc?.close(); p.audio?.remove(); players.delete(id); } }
+
+// every player's voice, plus a meter so we know who is talking
+const actx = new AudioContext(); addEventListener("click", () => actx.resume());
+function listen(p, stream) {
+  p.audio?.remove();
+  p.audio = document.body.appendChild(Object.assign(document.createElement("audio"), { autoplay: true, srcObject: stream }));
+  p.audio.play().catch(() => ($("note").textContent = "Click the page to hear voices."));
+  const an = actx.createAnalyser(), buf = new Uint8Array((an.fftSize = 256)); actx.createMediaStreamSource(stream).connect(an);
+  p.level = () => { an.getByteTimeDomainData(buf); return buf.some((v) => Math.abs(v - 128) > 4); };
+}
+
+// ---------- screens: the next living player every 30 seconds ----------
+const living = () => [...players].filter(([, p]) => p.night && !p.dead).map(([id]) => id);
+function show() {
+  const p = players.get(watching);
+  $("view").hidden = !p?.frame; if (p?.frame) $("view").src = p.frame;
+  $("wait").textContent = p?.frame ? "" : "Waiting for the night to start...";
+  $("title").textContent = p ? "WATCHING " + (dirty(p.name) ? "PLAYER" : p.name) : "FRAE 2 PUBLIC";
+}
+function tick() {
+  const now = Date.now();
+  players.forEach((p, id) => now - p.seen > 9000 && drop(id));
+  const list = living();
+  if (!list.includes(watching) || now - since >= 30000) {
+    const next = list[(list.indexOf(watching) + 1) % list.length] || null;
+    since = now;
+    if (next !== watching) { watching = next; send("obsHello", { watch: watching }); }
+    show();
+  }
+}
+function people() {
+  $("people").replaceChildren(...[...players.entries()].map(([id, p]) => {
+    const talk = !silenced.includes(id) && p.level?.();
+    if (p.audio) p.audio.muted = silenced.includes(id);
+    const d = document.createElement("div"); d.className = "p" + (talk ? " talk" : "");
+    const img = Object.assign(new Image(), { src: p.pfp || DEFAULT_PFP });
+    d.append(img, (dirty(p.name || "") ? "PLAYER" : p.name) + (p.dead ? " (dead)" : "") + (talk ? " \u{1F50A}" : ""));
+    return d;
+  }));
+}
+
+// ---------- wait for the scheduled night, then join ----------
+function start() {
+  const now = Date.now(), live = EVENTS.some((e) => now >= Date.parse(e.opens) && now < Date.parse(e.closes));
+  if (live) {
+    $("wait").textContent = "Waiting for players...";
+    connect(); setInterval(tick, 500); setInterval(people, 150);
+    setInterval(() => { send("obsHello", { watch: watching }); wsSend("phoenix", "heartbeat", {}); }, 5000);
+    return;
+  }
+  const next = EVENTS.map((e) => Date.parse(e.opens)).filter((t) => t > now).sort((a, b) => a - b)[0];
+  const t = Math.floor((next - now) / 1000);
+  $("wait").textContent = next
+    ? "Next event: " + new Date(next).toLocaleDateString("en-US", { timeZone: "America/New_York", month: "long", day: "numeric", year: "numeric" }) +
+      "  |  " + Math.floor(t / 86400) + "d " + Math.floor(t / 3600) % 24 + "h " + Math.floor(t / 60) % 60 + "m " + t % 60 + "s"
+    : "No event is scheduled yet.";
+  setTimeout(start, 1000);
+}
+start(); twitch(); youtube();
+</script></body></html>
