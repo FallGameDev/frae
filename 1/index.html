@@ -1589,6 +1589,55 @@ const Mp = (() => {
   const autoMsg = onMsg;
   onMsg = (type, d) => { if (type === "start" || type === "late") { pubLevel = d.level; pubBegun = true; pubNextAt = 0; } autoMsg(type, d); };
 
+  // ================= recording PUBLIC (only players who agree) =================
+  // Each player records their OWN screen and OWN mic and uploads it in 20 second parts.
+  let agreed = null, rec = null;
+  function askToRecord() {
+    if ($("mpAsk")) return;
+    const el = document.createElement("div"); el.id = "mpAsk";
+    el.style.cssText = "position:fixed;inset:0;z-index:1001;background:#000;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:20px;font:18px 'VCR OSD Mono','Share Tech Mono',monospace";
+    el.innerHTML = '<div style="color:#ff2a3c;font-size:28px">RECORDING</div><div style="max-width:520px">FallGameDev records PUBLIC to make a YouTube video. That means your game screen, your name on screen and your mic (if it is on). If you are under 13, ask a parent first.</div><button>YES, RECORD ME</button><button>NO, JUST PLAY</button>';
+    document.body.appendChild(el);
+    for (const ev of ["mousedown", "pointerdown", "touchstart", "click"]) el.addEventListener(ev, (e) => e.stopPropagation());
+    el.querySelectorAll("button").forEach((b, n) => { b.style.cssText = "font:inherit;color:#fff;background:#666;border:2px solid #fff;padding:8px 18px;cursor:pointer"; b.onclick = () => { agreed = n === 0; el.remove(); }; });
+  }
+  async function upload(path, blob) {
+    const c = cfgUrl(), token = signedIn() ? await Cloud.token() : c.key;
+    for (let tries = 0; tries < 3; tries++) {
+      const r = await fetch(c.url + "/storage/v1/object/recordings/" + path, { method: "POST", headers: { apikey: c.key, Authorization: "Bearer " + token, "Content-Type": "video/mp4" }, body: blob }).catch(() => null);
+      if (r?.ok) return;
+    }
+    console.warn("recording part was not saved (run supabase/recordings.sql, or storage is full)");
+  }
+  function recStart() {
+    const type = "video/mp4;codecs=avc1.42E01E,mp4a.40.2", src = document.querySelector("#frame canvas");
+    if (!src || !window.MediaRecorder?.isTypeSupported(type) || !Sound.ctx) return;    // Firefox cannot make MP4
+    const canvas = document.createElement("canvas"); canvas.width = 480; canvas.height = 360;
+    const g = canvas.getContext("2d"), draw = () => g.drawImage(src, 0, 0, 480, 360);
+    draw();
+    // a silent track is always there, so players without a mic still join up cleanly
+    const out = Sound.ctx.createMediaStreamDestination(), hum = Sound.ctx.createConstantSource(); hum.offset.value = 0; hum.connect(out); hum.start();
+    const stream = new MediaStream([...canvas.captureStream(15).getVideoTracks(), ...out.stream.getAudioTracks()]);
+    const mr = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 350000, audioBitsPerSecond: 48000 });
+    const day = liveEvent().opens.slice(0, 10), who = S.me.name.replace(/[^A-Za-z0-9]/g, "") || "player";
+    const folder = day + "/" + Date.now() + "_" + S.me.id.replace(/[^A-Za-z0-9]/g, "").slice(0, 12) + "_" + who;
+    let part = 0, mic = null;
+    mr.ondataavailable = (e) => e.data.size && upload(folder + "/" + String(part++).padStart(5, "0") + ".mp4", e.data);
+    const timer = setInterval(() => {
+      draw();
+      if (!mic && S.voice.stream) { mic = Sound.ctx.createMediaStreamSource(S.voice.stream); mic.connect(out); }   // MY mic only
+    }, 66);
+    mr.start(20000);
+    rec = { stop: () => { clearInterval(timer); mr.stop(); hum.stop(); } };
+  }
+  setInterval(() => {
+    if (S.code !== "PUBLIC") agreed = null;
+    else if (agreed === null) askToRecord();
+    const want = S.code === "PUBLIC" && agreed === true && S.my.night && !!liveEvent();
+    if (want && !rec) recStart();
+    else if (!want && rec) { rec.stop(); rec = null; }
+  }, 1000);
+
   return api;
 })();
 
