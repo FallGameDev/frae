@@ -31,8 +31,8 @@ function visitorSlides(who) {
     "The flashlight does not send " + name + " away. Be ready with the mask."] });
   out.push(
     { title: "Getting in", text: [
-      "Nobody gets into the office while you are looking at the office. They only slip in while your camera monitor is UP.",
-      "When you put the monitor down and the lights start flickering, someone is in here."],
+      "They can walk in while you are on the monitor OR looking at the office.",
+      "When the lights start flickering, someone is in here."],
       tip: "Stay on the cameras too long and they pull the monitor down themselves." },
     { title: "Mask on, fast", text: [
       "The moment the lights flicker, put the MASK on (Q or the bottom-left bar).",
@@ -72,7 +72,7 @@ const GUIDE_SLIDES = {
     { title: "Listen for her", text: ["Her radio crackles louder the closer she gets.",
       "Loud static means she is in the hallway or the right vent."] },
     { title: "The right vent", text: ["Check the right vent light (D). Put the MASK on while she is in the opening and she goes all the way back to CAM 12 Kid's Cove.",
-      "Like everyone else she only gets in while your monitor is up."] },
+      "She can get in even when your monitor is down."] },
     { title: "Once she's in", text: ["She hangs from the ceiling and the static never stops. You cannot get her out.",
       "After a while, every time you put the monitor down she may drop on you (1 in 3)."],
       tip: "Once she is in, flip the monitor as little as you can until 6 AM." },

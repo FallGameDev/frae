@@ -399,6 +399,7 @@ class Game {
     this.smooth.snapshot();
     this.tick++;
     Mp.tick();
+    CallUI.tick(this);                 // call pause / volume, and quieter sounds during calls
     if (!this.paused) {
       this.scripts.update();
       if (this.screen === "title") this.updateTitle();
@@ -428,7 +429,7 @@ class Game {
   go(screen) {
     if (screen !== "night") ItemBar.show(false);          // item bar: nights only
     Pause.game = this;
-    Pause.showButton(Pause.allowed(screen) && !Mp.active);   // II button: title, custom night and nights (not in multiplayer)
+    Pause.showButton(Pause.allowed(screen));   // II button
     if (screen !== "night" && Mp.active) Mp.reset();       // tell the others I am not in the night any more
     this.scripts.stopAll();
     this.layers = [];
@@ -699,7 +700,7 @@ class Game {
       this.screen = "black";
       this.sp.music.stopAll();
       let t = 0;
-      yield () => (t += TICK) >= 6 || this.clicks.length > 0;
+      yield () => (t += TICK) >= 30 || this.clicks.length > 0;   // 30 seconds, or click to skip
       yield* this.fade(ad, 0, 30);
       this.startIntro();
     }.call(this));
@@ -802,7 +803,7 @@ class Game {
     ItemBar.attach(this);
     ItemBar.show(!Mp.active);                // shop items are off in multiplayer (they change the AI)
     Pause.attach(this);
-    Pause.showButton(!Mp.active);
+    Pause.showButton(true);
   }
 
   // A short how-to on the first night
@@ -858,7 +859,7 @@ class Game {
       n.callTime = 0;
       // night 5: two seconds of that and the phone goes at the wall
       if (this.level === 5) this.scripts.run("throw", function* () {
-        yield 2;
+        yield () => n.callTime >= 2;      // (call time, so pausing the call waits too)
         if (n.phone === "talking") this.startPhoneThrow(() => { call.stop(); this.scripts.stop("phone"); n.phone = "off"; });
       }.call(this));
       this.scripts.run("phone", function* () {
@@ -887,7 +888,7 @@ class Game {
   phoneBox() { return { x: 8, y: 52, w: 160, h: 42 }; }
   updatePhone() {
     const n = this.n;
-    if (n.phone === "talking") n.callTime += TICK;
+    if (n.phone === "talking" && !CallUI.held(n)) n.callTime += TICK;
     const show = this.smooth.get("phoneShow") || 0;
     this.smooth.set("phoneShow", clamp(show + (n.phone === "off" ? -0.15 : 0.15), 0, 1));
     this.sp.phone.setVolume(n.camsUp ? 55 : 100);
@@ -931,6 +932,7 @@ class Game {
     ctx.fillStyle = "#fff";
     ctx.fill(PHONE_ICON);
     ctx.restore();
+    CallUI.draw(ctx, this);            // pause + volume buttons
   }
 
   /* --------------------------------------------------------------
@@ -1067,12 +1069,12 @@ class Game {
     if (next === "office") {
       // a mask on while they are at the vent sends them back (they think you are one of them)
       if ((here === "ventL" || here === "ventR") && this.worldMask()) return this.sendBack(who);
-      // they only sneak in while somebody is looking at the cameras
-      if (!this.worldCams() || this.taken("office", who)) return;
+      // they walk in whether you are on the monitor or not
+      if (this.taken("office", who)) return;
       if (who === "bb") return this.bbEnters();
       if (who === "mangle") return this.mangleEnters();
       n.at[who] = "office";
-      n.visit = { who, t: 0, started: false, masked: 0 };
+      n.visit = { who, t: 0, started: false, masked: 0, front: !this.worldCams() };   // front = walked in while you watched
       this.sp.steps.setVolume(60);
       this.sp.steps.play("Left Vent", "ventwalk1");
       return;
@@ -1258,7 +1260,7 @@ class Game {
       return;
     }
     v.t += TICK;
-    const grace = this.level <= 2 ? 1.6 : 1.1;
+    const grace = this.level <= 2 || v.front ? 1.6 : 1.1;
     if (this.teamMasked()) {                 // multiplayer: EVERY player must wear the mask
       v.masked += TICK;
       if (v.masked > (v.leaveAt || (v.leaveAt = randFloat(3, 5.5)))) {
@@ -1524,10 +1526,11 @@ class Game {
       const dx = m.x - 240;
       let pan = this.smooth.get("pan");
       const speed = Math.abs(dx) > 150 ? 15 : Math.abs(dx) > 70 ? 6 : 0;
-      pan = clamp(pan - Math.sign(dx) * speed, -95, 95);
+      pan = clamp(pan - Math.sign(dx) * speed * (n.camp ? -1 : 1), -95, 95);   // camping: left goes right
       this.smooth.set("pan", pan);
     }
 
+    Camp.update(n);
     this.updateBars();
     this.updateOxygen();
     this.updateLights();
@@ -1552,8 +1555,8 @@ class Game {
 
     for (const c of this.clicks) this.nightClick(c.x, c.y);
     for (const k of this.keys) {
-      if (k === "mask") this.toggleMask();
-      if (k === "cams") this.toggleMonitor();
+      if (k === (n.camp ? "cams" : "mask")) this.toggleMask();       // camping: Q and E trade places
+      else if (k === (n.camp ? "mask" : "cams")) this.toggleMonitor();
     }
     if (Mp.active) this.mpPublish();         // tell the others about my camera, mask, monitor and lights
   }
@@ -1561,8 +1564,9 @@ class Game {
   // The two bars at the bottom: move the mouse over them (move off and back to use again)
   updateBars() {
     const n = this.n, m = this.mouse;
-    const onMask = m.y > SY(-150) && m.x > SX(-240) && m.x < SX(-5);
-    const onCams = m.y > SY(-150) && m.x > SX(5) && m.x < SX(240);
+    const left = m.y > SY(-150) && m.x > SX(-240) && m.x < SX(-5);
+    const right = m.y > SY(-150) && m.x > SX(5) && m.x < SX(240);
+    const onMask = n.camp ? right : left, onCams = n.camp ? left : right;   // camping swaps the bars
     if (m.y < SY(-140)) { n.maskArmed = true; n.monitorArmed = true; }
     if (onMask && n.maskArmed && !n.camsUp) { n.maskArmed = false; this.toggleMask(); }
     if (onCams && n.monitorArmed && !n.maskUp) { n.monitorArmed = false; this.toggleMonitor(); }
@@ -1577,8 +1581,8 @@ class Game {
     // vent light buttons (hold them) or A / D
     const onLeft = m.down && hits(pic("Light Left", "0"), SX(pan - 300), SY(-15), 65, m.x, m.y);
     const onRight = m.down && hits(pic("Right Right", "0"), SX(pan + 300), SY(-15), 65, m.x, m.y);
-    const ventL = office && ok && (onLeft || this.held.has("left"));
-    const ventR = office && ok && !ventL && (onRight || this.held.has("right"));
+    const ventL = office && ok && (onLeft || this.held.has(n.camp ? "right" : "left"));
+    const ventR = office && ok && !ventL && (onRight || this.held.has(n.camp ? "left" : "right"));
     // flashlight: SPACE / F / Ctrl, or click and hold on the room (not on a button or bar)
     const mouseLight = m.down && !onLeft && !onRight && m.y < SY(-140) && !this.onPhone(m.x, m.y);
     const want = this.held.has("flash") || mouseLight;
@@ -1602,6 +1606,7 @@ class Game {
   }
   onPhone(x, y) {
     const pb = this.phoneBox();
+    if (CallUI.hit(x, y, pb, this.n)) return true;      // the pause / volume buttons count too
     return this.n.phone !== "off" && x >= pb.x && x <= pb.x + pb.w && y >= pb.y && y <= pb.y + pb.h;
   }
   onMap(x, y) {
@@ -1622,6 +1627,7 @@ class Game {
 
   nightClick(x, y) {
     const n = this.n;
+    if (CallUI.click(this, x, y)) return;
     if (this.onPhone(x, y)) { this.phoneTap(); return; }
     if (n.camsUp) {
       // setting the bear trap: the hall / vent spots too
@@ -1679,45 +1685,42 @@ class Game {
       you: { x: (340 - SX(139)) / 0.45, y: (318 - SY(-73)) / 0.45 },
     });
     const head = who => journalPicture((g, s) => drawActor(g, who, [6, 6, s - 6, s - 6], { mode: "head", still: true }));
+    // name: [type, counters, [one short line: what to do]]
+    const V = (type, side, light) => [type, [["vent", side + " vent light"], ["mask", "Mask on"]], [light]];
     const INFO = {
-      tfreddy: ["Toy", [["flash", "See him"], ["mask", "Mask on"]], ["Walks down the hallway, then slips in while your monitor is up."], "When the lights flicker, mask on within a second."],
-      tbonnie: ["Toy", [["vent", "Right vent light"], ["mask", "Mask on"]], ["Crawls in through the RIGHT vent."], "Mask on while she's in the vent opening and she goes all the way back."],
-      tchica:  ["Toy", [["vent", "Left vent light"], ["mask", "Mask on"]], ["Crawls in through the LEFT vent. Sometimes stops in the hallway first."], "Mask on while she's in the vent opening and she goes all the way back."],
-      mangle:  ["Toy, broken", [["radio", "Listen"], ["vent", "Right vent light"], ["mask", "Mask on"]], ["Her radio static gets louder the closer she is. Once inside she hangs from the ceiling."], "If she's in, flip the monitor as little as you can."],
-      bb:      ["The vents", [["vent", "Left vent light"], ["mask", "Mask on"]], ["Doesn't hurt you, but if he gets in your lights break until 6 AM."], "Without lights you can't stop Withered Endo."],
-      puppet:  ["The music box", [["music", "Wind it up"]], ["Sleeps while the music box on CAM 11 plays. When it runs out, he comes and nothing stops him."], "Never let the music box get under half."],
-      wfreddy: ["Withered", [["flash", "See him"], ["mask", "Mask on"]], ["Walks down the hallway, then slips in while your monitor is up."], "When the lights flicker, mask on within a second."],
-      wbonnie: ["Withered", [["vent", "Left vent light"], ["mask", "Mask on"]], ["Crawls in through the LEFT vent, or cuts through the hallway."], "Mask on while he's in the vent opening and he goes all the way back."],
-      wchica:  ["Withered", [["vent", "Right vent light"], ["mask", "Mask on"]], ["Crawls in through the RIGHT vent."], "Mask on while she's in the vent opening and she goes all the way back."],
-      foxy:    ["Withered", [["flash", "Flash, flash, flash"]], ["Stands in your hallway. Flash him again and again until he walks away. The mask does nothing."], "If he lunges, tap to keep his head inside the outline."],
-      golden:  ["Very rare", [["mask", "Mask on"], ["monitor", "Lift the monitor"]], ["Slumped in your office when you put the monitor down."], "Mask on or lift the monitor within 1.5 seconds."],
+      tfreddy: ["Toy", [["flash", "See him"], ["mask", "Mask on"]], ["Uses the hall. Lights flicker: mask on!"]],
+      tbonnie: V("Toy", "Right", "Right vent. See her there: mask on."),
+      tchica:  V("Toy", "Left", "Left vent. See her there: mask on."),
+      mangle:  ["Toy, broken", [["radio", "Listen"], ["vent", "Right vent light"], ["mask", "Mask on"]], ["Loud static means close. Mask on at the right vent."]],
+      bb:      V("The vents", "Left", "Mask on at the left vent, or your lights break."),
+      puppet:  ["The music box", [["music", "Wind it up"]], ["Keep the CAM 11 music box wound."]],
+      wfreddy: ["Withered", [["flash", "See him"], ["mask", "Mask on"]], ["Uses the hall. Lights flicker: mask on!"]],
+      wbonnie: V("Withered", "Left", "Left vent or hall. Mask on."),
+      wchica:  V("Withered", "Right", "Right vent. See her there: mask on."),
+      foxy:    ["Withered", [["flash", "Flash, flash, flash"]], ["Flash him until he leaves. The mask won't work."]],
+      golden:  ["Very rare", [["mask", "Mask on"], ["monitor", "Lift the monitor"]], ["Mask on or monitor up, fast."]],
     };
     const ROUTE = { puppet: [11], foxy: [8, "hall"], golden: ["office"] };
     const entities = ORDER.map(who => {
-      const [sub, counters, text, tip] = INFO[who];
+      const [sub, counters, text] = INFO[who];
       const route = ROUTE[who] || PATHS[who];
-      return { name: CAST[who].name, sub, img: head(who), route: route.map(short), counters, map: map(route), text, tips: [tip] };
+      return { name: CAST[who].name, sub, img: head(who), route: route.map(short), counters, map: map(route), text };
     });
     const mech = [
-      { name: "The mask", pix: "mask", text: ["Q (or the bottom-left bar). When the lights flicker someone is in the office: mask on until they leave.", "Mask on while someone sits in a vent opening sends them all the way back."],
-        tips: ["It does nothing against Withered Endo or the Puppet."] },
-      { name: "Oxygen", pix: "skull", text: ["The mask uses up air (the O2 bar, top left). It runs out after about 14 seconds and fills back up when you take the mask off.",
-          "Run out and the mask comes off: you can't wear it for 15 seconds, everyone moves 1 or 2 steps closer, and you can barely see."],
-        tips: ["Take the mask off as soon as they leave, so the bar can fill back up."] },
-      { name: "Flashlight", pix: "flash", text: ["Hold SPACE, F or Ctrl (or click and hold) to light the hallway. It uses battery (top left)."] },
-      { name: "Vent lights", pix: "vent", text: ["Hold A or D (or the LIGHT buttons) to see who's in the left or right vent opening."] },
-      { name: "The monitor", pix: "monitor", text: ["E (or the bottom-right bar). Nobody gets in while you look at the office, only while the monitor is up.", "The night moves a little faster while it's up."] },
-      { name: "The music box", pix: "music", text: ["On CAM 11. Hold WIND UP to wind it. If it runs out, the Puppet comes.", "It winds down a little faster while you wear the mask."] },
-      { name: "The clock", pix: "clock", text: ["12 AM to 6 AM, 70 seconds an hour. Everyone gets more active at 3 and 5 AM."] },
-      { name: "The figurine", pix: "eye", text: ["Miggy lives on your desk. Every night he stands somewhere new, and his pose copies whoever will be the busiest that night."],
-        tips: ["Singing: Toy Eddy. Guitar: Toy Cheddy. Holding something out: Toy Weddy. Knocked over: Meyg. Waving: the Peepeepoopoo Monster. Arms out: the Puppet. Slumped: Withered Eddy. Reaching: Withered Cheddy. Arms wide: Withered Weddy. Running: Withered Endo. Sitting: Golden Eddie."] },
-      { name: "Phone calls", pix: "phone", text: ["The phone rings when a night starts. Pick up for advice, or hang up."] },
+      { name: "The mask", pix: "mask", text: ["Q. Wear it when lights flicker or someone is in a vent."] },
+      { name: "Oxygen", pix: "skull", text: ["The mask runs out of air in 14 seconds. Take it off to refill."] },
+      { name: "Lights", pix: "flash", text: ["SPACE for the hall. A and D for the vents. They use battery."] },
+      { name: "The monitor", pix: "monitor", text: ["E opens the cameras."] },
+      { name: "Don't camp", pix: "eye", text: ["30 seconds with no cameras and you start losing reality. Look at a camera to fix it."] },
+      { name: "The music box", pix: "music", text: ["Hold WIND UP on CAM 11."] },
+      { name: "The clock", pix: "clock", text: ["Survive until 6 AM."] },
+      { name: "The figurine", pix: "eye", text: ["Miggy's pose hints at who is busiest tonight."] },
+      { name: "Phone calls", pix: "phone", text: ["Click to pick up or hang up. II pauses, + and - change volume."] },
     ];
     const through = c => Object.keys(PATHS).filter(w => PATHS[w].includes(c) || Object.entries(DETOURS[w] || {}).some(([a, b]) => String(a) === String(c) || b === c)).map(w => CAST[w].name);
     const NOTE = { 5: "Left vent tunnel.", 6: "Right vent tunnel.", 7: "The hallway is right after this.", 8: "Withered Endo waits here.",
                    9: "The toys start here.", 11: "The music box: hold WIND UP.", 12: "Meyg starts here." };
-    const cams = [{ name: "The map", pix: "cam", map: map([]), text: ["You're the red square. HALL is in front of you, L VT and R VT are the vent openings."],
-        tips: ["Stay on the cameras too long while someone is in the office and they pull the monitor down."] },
+    const cams = [{ name: "The map", pix: "cam", map: map([]), text: ["You're the red square. L VT and R VT are the vents."] },
       ...Object.keys(CAMS).map(Number).map(c => ({ name: "CAM " + String(c).padStart(2, "0") + "  " + CAMS[c], pix: "cam", map: map([c]),
         text: [[NOTE[c], through(c).length ? "Walks through: " + through(c).join(", ") + "." : ""].filter(Boolean).join(" ") || "Nobody walks through here."] }))];
     const tonight = [];
@@ -2401,6 +2404,7 @@ class Game {
       draw(ctx, pic("Sprite3", "88"), SX(-15), SY(15) + bob, { size: 150 });
     }
     this.drawHurt(ctx);                       // out of air: dark red edges
+    Camp.draw(ctx, n);                        // losing reality
     this.drawHud(ctx, a);
     if (n.halluc && !n.camsUp) {
       if (n.halluc === "bbEyes") drawSpot(ctx, EXTRA_SPOTS.bbEyes, SX(pan + 100), SY(-150), 50);
@@ -2586,7 +2590,7 @@ class Game {
     draw(ctx, pic("Sprite12", String(bars)), SX(-215), SY(145), { size: 50 });
     // the mask's oxygen (shows while you wear it, while it fills back up, and while you can't put it on)
     if (n.maskUp || n.oxygen < 1 || n.maskLock > 0) {
-      const w = 80, h = 7, x = SX(-120) - w / 2, y = 318, low = n.oxygen < 0.25;       // just above the mask bar
+      const w = 80, h = 7, x = SX(n.camp ? 120 : -120) - w / 2, y = 318, low = n.oxygen < 0.25;       // just above the mask bar
       this.text(ctx, "O2", x - 4, y + 7, { size: 9, align: "right", shadow: "#000", color: low ? "#ff5040" : "#fff" });
       ctx.save();
       ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
@@ -2597,9 +2601,10 @@ class Game {
       if (n.maskLock > 0) this.text(ctx, W("Office", "NO AIR") + " " + Math.ceil(n.maskLock), x + w + 6, y + 7, { size: 9, color: "#ff5040", shadow: "#000" });
       else if (n.maskUp && low && Math.floor(this.tick / 8) % 2) this.text(ctx, W("Office", "LOW AIR!"), 240, 300, { size: 14, align: "center", color: "#ff5040", font: "Press Start 2P", shadow: "#000" });
     }
-    // the two bars at the bottom (hidden while you use them)
-    if (!n.camsUp && !n.monitorFrame && !n.maskFrame) draw(ctx, pic("Sprite2", "119"), SX(-120), SY(-165), { size: 50, alpha: n.maskUp ? 0.8 : 1 });
-    if (!n.maskUp && !n.maskFrame && !n.monitorFrame) draw(ctx, pic("Sprite1", "95"), SX(120), SY(-165), { size: 50 });
+    // the two bars at the bottom (hidden while you use them). Camping swaps their sides.
+    const side = n.camp ? -1 : 1;
+    if (!n.camsUp && !n.monitorFrame && !n.maskFrame) draw(ctx, pic("Sprite2", "119"), SX(-120 * side), SY(-165), { size: 50, alpha: n.maskUp ? 0.8 : 1 });
+    if (!n.maskUp && !n.maskFrame && !n.monitorFrame) draw(ctx, pic("Sprite1", "95"), SX(120 * side), SY(-165), { size: 50 });
     // music box warning (yellow, then red when almost empty)
     if (n.musicBox < 0.35 && n.puppet === 0 && Math.floor(this.tick / 8) % 2 === 0) {
       const red = n.musicBox < 0.15;

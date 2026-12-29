@@ -444,6 +444,7 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (e.target.tagName === "INPUT") return;     // typing in a box is not game input
+  if (Pause.open) return;                       // the pause menu is up (in multiplayer the game is still running)
   if (e.key === "ArrowLeft" && game.screen === "title" && $("#ask").hidden && $("#settingsPanel").hidden) { e.preventDefault(); askGoldenRate(); return; }
   if (HOLD_KEYS[e.key]) { e.preventDefault(); game.hold(HOLD_KEYS[e.key], true); }
   const k = KEY_NAMES[e.key] || (e.key === " " ? "enter" : null);
