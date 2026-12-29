@@ -171,3 +171,8 @@ Built from the FNaF 2 Scratch project (not in the repo, ~40 MB):
 - OG is a BONUS: it never counts toward progress. `COUNTED_ACHIEVEMENTS` (every achievement without `limited`) + `countedAchievements(got)` in each achievements.js drive the title counters, the list's `N / M (%)` bar and the journal Summary; the list tags limited ones with a yellow BONUS label (`.achBonus` in each shell). The menu's account line skips `og` too.
 - Called from: both tapes' boot (Tape 2 demo lock only claims EXP), the menu after Demo.check, the Story hub after Items.load.
 - SQL: `og` column + `og_bonus()` at the end of supabase/story.sql and setup.sql (the database checks the date itself).
+
+## Update 2026-12-29
+- tools/game/extras.js: CallUI (call pause/volume, ducking) and Camp (30 s without cameras = glitches + swapped controls).
+- Multiplayer: Esc opens a yellow pause menu (Pause in pause.js), chat colors come from a hash of the player id.
+- The Night 1 tutorial now lives in tools/ui.js, so rebuilding keeps it.

@@ -878,7 +878,7 @@
       // Font: words only (never pictures), on this menu, the workshop and every tape.
       // data-nomeme keeps these button names as they are in "whoo hoo" mode.
       row("Font", "changes the words, not the pictures",
-        choice([["Original", "original"], ["Dyslexic", "dyslexic"], ["whoo hoo super mario on the ps4", "mario"]],
+        choice([["Original", "original"], ["Dylesxic", "dyslexic"], ["whoo hoo super mario on the ps4", "mario"]],
           v.font || "original", x => { v.font = x; Global.save(); Fonts.apply(); }, false, { "data-nomeme": true })),
       note("These work in every tape. Each tape still has its own Settings for jumpscares and mods.")
     );
@@ -1119,6 +1119,15 @@
     const modsBox = h("div", { class: "slist" }, note("Loading your mods..."));
     sbody.append(modsBox, note("CREATED = mods whose manifest author is your username. Others are INSTALLED."));
     drawMods(modsBox);
+
+    // multiplayer chat color: don't like yours? roll a new one (saved with your account's settings)
+    const hue = playerHue(Cloud.uid(), Global.data.chat.color);
+    sbody.append(h("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0" },
+      h("span", { style: `font-weight:bold;border-left:8px double ${chatColor(hue)};padding-left:8px;color:${chatColor(hue)}` }, "MY CHAT COLOR"),
+      h("button", { class: "sbtn", onclick: () => {
+        Global.data.chat.color = (hue + 60 + Math.floor(Math.random() * 241)) % 360;    // always clearly different
+        Global.save(); drawSettings();
+      } }, "RANDOMIZE COLOR")));
 
     // account stuff
     sbody.append(h("h3", {}, "ACCOUNT"),
