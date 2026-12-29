@@ -599,7 +599,7 @@ const Mp = (() => {
     switch (type) {
       case "hello": send("beat", { night: S.night }); send("st", { ...S.my }); break;   // answer so the new player sees us
       case "beat": if (d.night && d.from === hostId() && S.night !== d.night) { S.night = d.night; refreshRoom(); } break;
-      case "chat": chatLine(d.name, String(d.text || "").slice(0, 200)); break;
+      case "chat": chatLine(d.name, String(d.text || "").slice(0, 200), d.from, d.hue); break;
       case "st": p.cam = d.cam; p.mask = !!d.mask; p.mon = !!d.mon; p.night = !!d.night; break;   // camera, mask, monitor
       case "flash": {
         const was = p.flash[d.kind] && now() - p.flash[d.kind] < FLASH_MS;
@@ -694,10 +694,10 @@ const Mp = (() => {
     init(o) {
       Object.assign(S.cfg, o); S.tape = o.tape;
       if (S.inited) return; S.inited = true;
-      // no pausing in multiplayer: the others keep playing
-      try { const orig = Pause.allowed.bind(Pause); Pause.allowed = (s) => (api.active ? false : orig(s)); } catch (e) {}
     },
     openLobby, showRoom, leave,
+    // voice chat goes quieter while a phone call plays
+    duckVoice(level) { for (const a of S.voice.audios.values()) if (a.volume !== level) a.volume = level; },
   };
 
   // Snapshot of the whitelisted game fields (the host sends, clients apply).
@@ -801,7 +801,7 @@ const Mp = (() => {
   }
   function sendChat() {
     const i = $("mpInput"); const t = i.value.trim(); if (!t) return;
-    i.value = ""; chatLine(S.me.name, t); send("chat", { text: t });
+    i.value = ""; chatLine(S.me.name, t, S.me.id); send("chat", { text: t });
   }
 
   // ---------- voice chat (WebRTC mesh, up to 4 people) ----------
@@ -1148,10 +1148,24 @@ const Mp = (() => {
   const BOWL = `<svg viewBox="0 0 12 12" width="1em" height="1em" style="vertical-align:-.1em"><path d="M2 6a4 3.5 0 0 1 8 0z" fill="#fff"/><path d="M1 6h10a5 5 0 0 1-10 0z" fill="#ff2a3c"/></svg>`;
   const clean = (text) => (isGuest() ? esc(text).replace(BAD, (w) => BOWL.repeat(w.length)) : esc(text));
 
-  chatLine = (who, text) => {
+  // Chat colors: see playerHue() in global.js. Signed in players can re-roll theirs on the tape menu.
+  const myHue = () => (signedIn() ? Global.data.chat.color : "");
+  const colorSend = send;                       // chat messages carry my picked color to the others
+  send = (type, data = {}) => colorSend(type, type === "chat" || type === "quick" ? { ...data, hue: myHue() } : data);
+
+  chatLine = (who, text, id, hue) => {
     const log = $("mpLog"), f = $("mpFloat"); if (!log || !f) return;
     const d = document.createElement("div"); d.className = "mpLine";
     d.innerHTML = who ? `<b>${clean(who)}:</b> ${clean(text)}` : `<i>${clean(text)}</i>`;
+    if (who && id) {
+      const mine = id === S.me?.id, color = chatColor(playerHue(id, mine ? myHue() : hue));
+      d.querySelector("b").style.color = color;
+      d.style.borderLeftColor = color;
+      if (mine) {                                        // MY messages: two strips and all bold
+        d.style.borderLeft = `calc(var(--u,1px)*6) double ${color}`;
+        d.style.fontWeight = "bold";
+      }
+    }
     log.appendChild(d); while (log.children.length > 50) log.firstChild.remove();
     log.scrollTop = log.scrollHeight;
     const c = d.cloneNode(true); f.appendChild(c); setTimeout(() => c.remove(), 7000);
@@ -1186,7 +1200,7 @@ const Mp = (() => {
     .replace("{who}", WHO()[q.who] || "someone").replace("{room}", ROOMS()[q.room] || "the cams")
     .replace("{player}", everyone().find((p) => p.id === q.player)?.name || "someone");
 
-  function sendQuick(q) { chatLine(S.me.name, quickText(q)); send("quick", q); }
+  function sendQuick(q) { chatLine(S.me.name, quickText(q), S.me.id); send("quick", q); }
 
   // draws one page of the menu into #mpQuick
   function quickPage(title, items, back) {
@@ -1254,7 +1268,7 @@ const Mp = (() => {
     }
     gMsg(type, d);
     if (type === "hello") send("beat", { night: S.night, by: S.createdBy, tape: S.tape });
-    if (type === "quick") { const t = quickText(d); if (t) chatLine(d.name, t); }
+    if (type === "quick") { const t = quickText(d); if (t) chatLine(d.name, t, d.from, d.hue); }
   };
   const baseCall = startCall;
   startCall = (id) => (isGuest() || id.startsWith("guest-") ? null : baseCall(id));
@@ -1697,6 +1711,7 @@ const CLOUD_CONFIG = {
    ===================================================================== */
 const GLOBAL_KEY = "frae-global";
 const GLOBAL_DEFAULTS = {
+  chat: { color: "" },      // multiplayer chat color (a hue, 0-359). "" = made from your account id
   visuals: {
     brightness: 100,   // 50-150 (%), a CSS filter on the game picture
     quality: "fast",   // "pixel" (no smoothing), "fast" (low smoothing), "pretty" (high smoothing, slower)
@@ -1713,6 +1728,16 @@ const GLOBAL_DEFAULTS = {
     chicken: false       // 10x easier, but no achievements
   }
 };
+
+// A player's chat hue: the one they rolled, or else one made from their account id (FNV-1a hash).
+// Every color is drawn bright (see chatColor), so none of them can come out brown.
+function playerHue(id, picked) {
+  if (Number.isInteger(picked) && picked >= 0 && picked < 360) return picked;
+  let h = 2166136261;
+  for (const c of String(id)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return (h >>> 0) % 360;
+}
+const chatColor = (hue) => `hsl(${hue} 90% 65%)`;
 
 const Global = {
   data: null,
@@ -3192,7 +3217,7 @@ function friendlyError(msg) {
 }
 
 
-const DEVLOG = [{"date": "2026-10-16", "tapes": [2], "text": "Tape 2 is here: Fried Rice at Eddie's 2, a FNaF 2 style night."}, {"date": "2026-10-16", "tapes": [2], "text": "Rigged 3D models for Toy Eddy, Toy Weddy, Toy Cheddy and Toy Endo."}, {"date": "2026-10-16", "tapes": [1, 2], "text": "Both tapes are now plain web pages with the code inside."}, {"date": "2026-10-16", "tapes": [2], "text": "The toys are drawn from their 3D models."}, {"date": "2026-10-17", "tapes": [2], "text": "Characters are drawn live from the models folder, with less lag. Fred makes the phone calls."}, {"date": "2026-10-17", "tapes": [2], "text": "Fixed the stutter once characters start moving."}, {"date": "2026-10-17", "tapes": [2], "text": "Aidan's own office."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Smoother drawing. No static anywhere in Tape 2."}, {"date": "2026-10-17", "tapes": [2], "text": "Mods can add 3D models and 2D characters (models and characters folders)."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Mods have no limits: code, new pictures and sounds, any file, and no more 5 MB cap."}, {"date": "2026-10-17", "tapes": [2], "text": "Uploaded models follow the game's rig, and their looping animations play."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys have faces (calm, creepy and scary). Mangled Endo is now Meyg."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: a red star over each character's right eye, stronger the harder they are."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: the \"F*CK NO!\" preset, everyone on 20."}, {"date": "2026-10-17", "tapes": [2], "text": "GET READY minigame: the rainbow Endo runs, and the last run ends in a huge fire."}, {"date": "2026-10-17", "tapes": [2], "text": "After the GET READY run the title reads \"Eddies Riceria\" with the crying rainbow guy."}, {"date": "2026-10-17", "tapes": [2], "text": "New tab icon: the rainbow guy."}, {"date": "2026-10-17", "tapes": [2], "text": "The death minigame depends on who caught you (still 1 in 3)."}, {"date": "2026-10-17", "tapes": [2], "text": "The Eddy mask, and the withered cast is torn up and broken."}, {"date": "2026-10-17", "tapes": [2], "text": "Toy Weddy's new model."}, {"date": "2026-10-17", "tapes": [2], "text": "Aidan's new Puppet."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys breathe while they stand, and each toy has its own 3D jumpscare."}, {"date": "2026-10-17", "tapes": [2], "text": "No idle animation on the title screen and custom night portraits."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: < on 0 jumps to 20 and > on 20 jumps to 0 (not when held or spammed)."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys crawl in the vents and walk down the hall. Sharp close-up on the title screen."}, {"date": "2026-10-18", "tapes": [2], "text": "No static noise on the cameras or the flashlight. New fan sound with rain."}, {"date": "2026-10-18", "tapes": [2], "text": "No more vent light hum."}, {"date": "2026-10-18", "tapes": [2], "text": "Aidan's newspaper ad at the start of a new game."}, {"date": "2026-10-18", "tapes": [2], "text": "Cheddy takes Bonnie's spots and Weddy takes Chica's."}, {"date": "2026-10-18", "tapes": [2], "text": "Withered Endo no longer kills you right away: survive his stare minigame."}, {"date": "2026-10-18", "tapes": [2], "text": "Aidan's new mask."}, {"date": "2026-10-18", "tapes": [2], "text": "Toy Weddy takes her face plate off when she leaves the stage: a glitching black box covers her face."}, {"date": "2026-10-18", "tapes": [2], "text": "Balloon Boy is now the Peepeepoopoo Monster."}, {"date": "2026-10-18", "tapes": [2], "text": "Toy Weddy wears a shirt, and her chest wobbles with real physics."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "After every death: a VHS STOP screen and a guide on how to survive whoever got you."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "DOORS \"Self\" plays during the VHS guide."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "Devlog button in Settings: every update to the game."}, {"date": "2026-10-18", "tapes": [2], "text": "A warning screen when the game starts: sensitive content on or off. Off turns jumpscares off. It can skip itself on that save file."}, {"date": "2026-10-18", "tapes": [2], "text": "A new phone call on night 1."}, {"date": "2026-10-18", "tapes": [2], "text": "The Puppet's music box on CAM 11 plays a new song."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "New Settings button on the tape menu for every tape: brightness, picture quality, master/music/sound volume."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Parental settings (with an optional PIN): block mods, block jumpscares, story mode only, and chicken mode (10x easier, no achievements)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Accounts: sign in to keep your save files, settings and mods on any device."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Workshop! Settings > Mods > LOAD PACKED > WORKSHOP: browse and install mods other players published, no account needed."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "With an account you can publish your unpacked mods to the Workshop, edit them later, and mark them mature (hidden from the list, link only)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Mods are uploaded as one picture (the whole mod packed into its pixels) and turned back into the real files when loaded."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "PICK .ZIP also takes a mod image (.png), so a mod can be shared as a single picture."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "No more mod limit: mods are saved entirely in the browser's file storage (not the small 5 MB storage), so huge mods load fine. Old mods move over by themselves."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "The Mods screen shows how much room your browser gives mods."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "New Font setting (menu Settings > Visuals, and each tape's Settings): Original, Dyslexic (OpenDyslexic) and whoo hoo super mario on the ps4 (every word memified). It changes words only, never pictures."}, {"date": "2026-10-23", "tapes": [2], "text": "Tape 2: beating a night now shows a Windows XP pop-up that bounces around the screen like the Solitaire win. Hit its yay button (good luck) to skip it and get a secret achievement."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Demo until October 31 at 1 PM: Tape 1 has Night 1 and Dine In, and Tape 2 shows a countdown. Everything opens on release day."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Story Mode (Tape 0 on the menu): play every tape in order on one path, nights 1 to 5 then the 6th night and custom night. Beat nights to earn EXP and level up your account."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Shop in Story Mode: trade EXP for items that work in every night while signed in: Frying Pan, Stopwatch, Battery Pack, X-Ray Glasses, Bear Trap and Air Horn. Spending EXP never lowers your level."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Pause menu: press Esc (or the II button in the corner) during a night. Resume, Journal, Settings or Quit. The night also pauses itself when you switch tabs."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The Journal (in the pause menu): a help guide on the blue VHS screen with Entities, Mechanics, Items, Cameras and Summary chapters, with routes, how to stop each one, little camera maps and pixel icons."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The night goes a little faster while the cameras are up."}, {"date": "2026-10-24", "tapes": [2], "text": "Tape 2: the mask has an oxygen bar. Run out of air and the mask comes off for 15 seconds, everyone moves 1 or 2 steps closer, and the screen goes dark red while you catch your breath."}, {"date": "2026-10-24", "tapes": [2], "text": "Tape 2: the music box winds down a little faster while you wear the mask."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "New limited achievement: OG. Play between Oct 24 and Nov 10, 2026 to get it, plus a free 500 EXP on your account (once) if you are signed in."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "You can pause on the title screen and the custom night screen too. The pause button moved to the top right corner, and the pause menu has a new button that takes you back to the tape select menu (or the Story Mode hub)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The pause button is bigger and shows a real pause symbol."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The OG achievement is now a BONUS: you can still get it, but it no longer counts in your achievement total, so everyone can still reach 100%."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Fixed the tape select menu showing nothing after the last update."}, {"date": "2026-10-25", "tapes": [2], "text": "\"It's Me\" now unlocks only when you actually see Golden Eddie."}, {"date": "2026-10-25", "tapes": [2], "text": "Give Gifts, Give Life ends by itself after 45 seconds, so it can't get stuck."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "A click that changes the screen no longer also clicks something on the next screen."}, {"date": "2026-10-25", "tapes": [2], "text": "New custom night challenge: OMG!! IM TURNING TRANS!! (Meyg alone, on 41)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Cleaned out pictures and sounds the game never used, so the tapes download a little faster."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Small pictures are now packed into the game itself, so the tapes are made of far fewer files."}, {"date": "2026-10-31", "tapes": [2], "text": "Miggy the figurine now lives on your office desk. Every night he stands somewhere new, and his pose hints at who will be the busiest that night."}, {"date": "2026-10-31", "tapes": [2], "text": "Miggy is bigger now and wears his real outfit, hair, headphones and backpack."}, {"date": "2026-10-31", "tapes": [2], "text": "The office changes every night: plushies show up and move around, new posters, kids' drawings, sticky notes, papers on the floor, and the TVs show something different."}, {"date": "2026-10-31", "tapes": [2], "text": "Every plushie (custom night prizes, Prize Corner, the office) is now a real soft plush version of its character, with stitches and a tag."}, {"date": "2026-10-31", "tapes": [2], "text": "Plushies are chonkier, rounder and cuter (rosy cheeks), and the withered ones are whole again: well-loved plushies with patches instead of holes."}, {"date": "2026-10-31", "tapes": [2], "text": "The Puppet plushie is now Aidan's own drawing of it: minty ears, rainbow shirt."}, {"date": "2026-10-31", "tapes": [2], "text": "New phone calls for nights 1 to 5, from Miggy."}, {"date": "2026-10-31", "tapes": [2], "text": "Something is wrong with night 5's call."}, {"date": "2026-10-31", "tapes": [2], "text": "Phone calls are louder."}, {"date": "2026-10-31", "tapes": [2], "text": "For developers: type dev.debug in the browser console for a debugger panel (night, clock, battery, music box, oxygen, everyone's AI and spot). Using it turns achievements off on that save file."}, {"date": "2026-10-31", "tapes": [2], "text": "Add &skip=N to the page address (for example 2/?file=1&skip=5) to set that save file's Continue night."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "MULTIPLAYER! Press Multiplayer on the title screen (you need an account) to make a lobby or join one with a 5 letter code. Up to 4 players, with text chat and voice chat."}, {"date": "2026-12-20", "tapes": [2], "text": "Multiplayer: everybody's flashlight lights the hall, vents and cameras for the whole team. The screen says who has the mask on, and little guys show who is watching which camera. Everybody has to wear the mask when someone visits the office."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "LIGHT MODE for slower computers: it turns on by itself on weak PCs and after a crash. Add ?lite=1 (light), ?lite=2 (lightest) or ?lite=0 (off) to the page address to pick it yourself."}, {"date": "2026-12-22", "tapes": [1, 2], "text": "Multiplayer: spectate and revive when caught, several lights at once, profile pictures that show who is talking."}, {"date": "2026-12-24", "tapes": [1, 2], "text": "Night 1 now has a short tutorial for new players."}];
+const DEVLOG = [{"date": "2026-10-16", "tapes": [2], "text": "Tape 2 is here: Fried Rice at Eddie's 2, a FNaF 2 style night."}, {"date": "2026-10-16", "tapes": [2], "text": "Rigged 3D models for Toy Eddy, Toy Weddy, Toy Cheddy and Toy Endo."}, {"date": "2026-10-16", "tapes": [1, 2], "text": "Both tapes are now plain web pages with the code inside."}, {"date": "2026-10-16", "tapes": [2], "text": "The toys are drawn from their 3D models."}, {"date": "2026-10-17", "tapes": [2], "text": "Characters are drawn live from the models folder, with less lag. Fred makes the phone calls."}, {"date": "2026-10-17", "tapes": [2], "text": "Fixed the stutter once characters start moving."}, {"date": "2026-10-17", "tapes": [2], "text": "Aidan's own office."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Smoother drawing. No static anywhere in Tape 2."}, {"date": "2026-10-17", "tapes": [2], "text": "Mods can add 3D models and 2D characters (models and characters folders)."}, {"date": "2026-10-17", "tapes": [1, 2], "text": "Mods have no limits: code, new pictures and sounds, any file, and no more 5 MB cap."}, {"date": "2026-10-17", "tapes": [2], "text": "Uploaded models follow the game's rig, and their looping animations play."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys have faces (calm, creepy and scary). Mangled Endo is now Meyg."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: a red star over each character's right eye, stronger the harder they are."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: the \"F*CK NO!\" preset, everyone on 20."}, {"date": "2026-10-17", "tapes": [2], "text": "GET READY minigame: the rainbow Endo runs, and the last run ends in a huge fire."}, {"date": "2026-10-17", "tapes": [2], "text": "After the GET READY run the title reads \"Eddies Riceria\" with the crying rainbow guy."}, {"date": "2026-10-17", "tapes": [2], "text": "New tab icon: the rainbow guy."}, {"date": "2026-10-17", "tapes": [2], "text": "The death minigame depends on who caught you (still 1 in 3)."}, {"date": "2026-10-17", "tapes": [2], "text": "The Eddy mask, and the withered cast is torn up and broken."}, {"date": "2026-10-17", "tapes": [2], "text": "Toy Weddy's new model."}, {"date": "2026-10-17", "tapes": [2], "text": "Aidan's new Puppet."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys breathe while they stand, and each toy has its own 3D jumpscare."}, {"date": "2026-10-17", "tapes": [2], "text": "No idle animation on the title screen and custom night portraits."}, {"date": "2026-10-17", "tapes": [2], "text": "Custom night: < on 0 jumps to 20 and > on 20 jumps to 0 (not when held or spammed)."}, {"date": "2026-10-17", "tapes": [2], "text": "The toys crawl in the vents and walk down the hall. Sharp close-up on the title screen."}, {"date": "2026-10-18", "tapes": [2], "text": "No static noise on the cameras or the flashlight. New fan sound with rain."}, {"date": "2026-10-18", "tapes": [2], "text": "No more vent light hum."}, {"date": "2026-10-18", "tapes": [2], "text": "Aidan's newspaper ad at the start of a new game."}, {"date": "2026-10-18", "tapes": [2], "text": "Cheddy takes Bonnie's spots and Weddy takes Chica's."}, {"date": "2026-10-18", "tapes": [2], "text": "Withered Endo no longer kills you right away: survive his stare minigame."}, {"date": "2026-10-18", "tapes": [2], "text": "Aidan's new mask."}, {"date": "2026-10-18", "tapes": [2], "text": "Toy Weddy takes her face plate off when she leaves the stage: a glitching black box covers her face."}, {"date": "2026-10-18", "tapes": [2], "text": "Balloon Boy is now the Peepeepoopoo Monster."}, {"date": "2026-10-18", "tapes": [2], "text": "Toy Weddy wears a shirt, and her chest wobbles with real physics."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "After every death: a VHS STOP screen and a guide on how to survive whoever got you."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "DOORS \"Self\" plays during the VHS guide."}, {"date": "2026-10-18", "tapes": [1, 2], "text": "Devlog button in Settings: every update to the game."}, {"date": "2026-10-18", "tapes": [2], "text": "A warning screen when the game starts: sensitive content on or off. Off turns jumpscares off. It can skip itself on that save file."}, {"date": "2026-10-18", "tapes": [2], "text": "A new phone call on night 1."}, {"date": "2026-10-18", "tapes": [2], "text": "The Puppet's music box on CAM 11 plays a new song."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "New Settings button on the tape menu for every tape: brightness, picture quality, master/music/sound volume."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Parental settings (with an optional PIN): block mods, block jumpscares, story mode only, and chicken mode (10x easier, no achievements)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Accounts: sign in to keep your save files, settings and mods on any device."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Workshop! Settings > Mods > LOAD PACKED > WORKSHOP: browse and install mods other players published, no account needed."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "With an account you can publish your unpacked mods to the Workshop, edit them later, and mark them mature (hidden from the list, link only)."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "Mods are uploaded as one picture (the whole mod packed into its pixels) and turned back into the real files when loaded."}, {"date": "2026-10-22", "tapes": [1, 2], "text": "PICK .ZIP also takes a mod image (.png), so a mod can be shared as a single picture."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "No more mod limit: mods are saved entirely in the browser's file storage (not the small 5 MB storage), so huge mods load fine. Old mods move over by themselves."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "The Mods screen shows how much room your browser gives mods."}, {"date": "2026-10-23", "tapes": [1, 2], "text": "New Font setting (menu Settings > Visuals, and each tape's Settings): Original, Dyslexic (OpenDyslexic) and whoo hoo super mario on the ps4 (every word memified). It changes words only, never pictures."}, {"date": "2026-10-23", "tapes": [2], "text": "Tape 2: beating a night now shows a Windows XP pop-up that bounces around the screen like the Solitaire win. Hit its yay button (good luck) to skip it and get a secret achievement."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Demo until October 31 at 1 PM: Tape 1 has Night 1 and Dine In, and Tape 2 shows a countdown. Everything opens on release day."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Story Mode (Tape 0 on the menu): play every tape in order on one path, nights 1 to 5 then the 6th night and custom night. Beat nights to earn EXP and level up your account."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Shop in Story Mode: trade EXP for items that work in every night while signed in: Frying Pan, Stopwatch, Battery Pack, X-Ray Glasses, Bear Trap and Air Horn. Spending EXP never lowers your level."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "Pause menu: press Esc (or the II button in the corner) during a night. Resume, Journal, Settings or Quit. The night also pauses itself when you switch tabs."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The Journal (in the pause menu): a help guide on the blue VHS screen with Entities, Mechanics, Items, Cameras and Summary chapters, with routes, how to stop each one, little camera maps and pixel icons."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "The night goes a little faster while the cameras are up."}, {"date": "2026-10-24", "tapes": [2], "text": "Tape 2: the mask has an oxygen bar. Run out of air and the mask comes off for 15 seconds, everyone moves 1 or 2 steps closer, and the screen goes dark red while you catch your breath."}, {"date": "2026-10-24", "tapes": [2], "text": "Tape 2: the music box winds down a little faster while you wear the mask."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "New limited achievement: OG. Play between Oct 24 and Nov 10, 2026 to get it, plus a free 500 EXP on your account (once) if you are signed in."}, {"date": "2026-10-24", "tapes": [1, 2], "text": "You can pause on the title screen and the custom night screen too. The pause button moved to the top right corner, and the pause menu has a new button that takes you back to the tape select menu (or the Story Mode hub)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The pause button is bigger and shows a real pause symbol."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "The OG achievement is now a BONUS: you can still get it, but it no longer counts in your achievement total, so everyone can still reach 100%."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Fixed the tape select menu showing nothing after the last update."}, {"date": "2026-10-25", "tapes": [2], "text": "\"It's Me\" now unlocks only when you actually see Golden Eddie."}, {"date": "2026-10-25", "tapes": [2], "text": "Give Gifts, Give Life ends by itself after 45 seconds, so it can't get stuck."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "A click that changes the screen no longer also clicks something on the next screen."}, {"date": "2026-10-25", "tapes": [2], "text": "New custom night challenge: OMG!! IM TURNING TRANS!! (Meyg alone, on 41)."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Cleaned out pictures and sounds the game never used, so the tapes download a little faster."}, {"date": "2026-10-25", "tapes": [1, 2], "text": "Small pictures are now packed into the game itself, so the tapes are made of far fewer files."}, {"date": "2026-10-31", "tapes": [2], "text": "Miggy the figurine now lives on your office desk. Every night he stands somewhere new, and his pose hints at who will be the busiest that night."}, {"date": "2026-10-31", "tapes": [2], "text": "Miggy is bigger now and wears his real outfit, hair, headphones and backpack."}, {"date": "2026-10-31", "tapes": [2], "text": "The office changes every night: plushies show up and move around, new posters, kids' drawings, sticky notes, papers on the floor, and the TVs show something different."}, {"date": "2026-10-31", "tapes": [2], "text": "Every plushie (custom night prizes, Prize Corner, the office) is now a real soft plush version of its character, with stitches and a tag."}, {"date": "2026-10-31", "tapes": [2], "text": "Plushies are chonkier, rounder and cuter (rosy cheeks), and the withered ones are whole again: well-loved plushies with patches instead of holes."}, {"date": "2026-10-31", "tapes": [2], "text": "The Puppet plushie is now Aidan's own drawing of it: minty ears, rainbow shirt."}, {"date": "2026-10-31", "tapes": [2], "text": "New phone calls for nights 1 to 5, from Miggy."}, {"date": "2026-10-31", "tapes": [2], "text": "Something is wrong with night 5's call."}, {"date": "2026-10-31", "tapes": [2], "text": "Phone calls are louder."}, {"date": "2026-10-31", "tapes": [2], "text": "For developers: type dev.debug in the browser console for a debugger panel (night, clock, battery, music box, oxygen, everyone's AI and spot). Using it turns achievements off on that save file."}, {"date": "2026-10-31", "tapes": [2], "text": "Add &skip=N to the page address (for example 2/?file=1&skip=5) to set that save file's Continue night."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "MULTIPLAYER! Press Multiplayer on the title screen (you need an account) to make a lobby or join one with a 5 letter code. Up to 4 players, with text chat and voice chat."}, {"date": "2026-12-20", "tapes": [2], "text": "Multiplayer: everybody's flashlight lights the hall, vents and cameras for the whole team. The screen says who has the mask on, and little guys show who is watching which camera. Everybody has to wear the mask when someone visits the office."}, {"date": "2026-12-20", "tapes": [1, 2], "text": "LIGHT MODE for slower computers: it turns on by itself on weak PCs and after a crash. Add ?lite=1 (light), ?lite=2 (lightest) or ?lite=0 (off) to the page address to pick it yourself."}, {"date": "2026-12-22", "tapes": [1, 2], "text": "Multiplayer: spectate and revive when caught, several lights at once, profile pictures that show who is talking."}, {"date": "2026-12-24", "tapes": [1, 2], "text": "Night 1 now has a short tutorial for new players."}, {"date": "2026-12-29", "tapes": [1, 2], "text": "Multiplayer chat: everyone has their own color, and your messages are bold with a double stripe."}, {"date": "2026-12-29", "tapes": [1, 2], "text": "Esc in multiplayer opens a yellow pause menu. The game keeps going, only your phone call waits."}, {"date": "2026-12-29", "tapes": [1, 2], "text": "Characters can now get you while you are looking at the office, not just after the monitor."}, {"date": "2026-12-29", "tapes": [1, 2], "text": "No camping: 30 seconds without a camera and reality starts to break."}, {"date": "2026-12-29", "tapes": [1, 2], "text": "Phone calls have pause and volume buttons, and other sounds get quieter."}, {"date": "2026-12-29", "tapes": [1, 2], "text": "The newspaper stays for 30 seconds, or click to skip."}, {"date": "2026-12-29", "tapes": [1, 2], "text": "Night 1 points you to a shorter help journal."}, {"date": "2026-12-29", "tapes": [1, 2], "text": "The dyslexic font button is now called Dylesxic."}, {"date": "2026-12-29", "tapes": [1, 2], "text": "Don't like your chat color? Roll a new one in Settings > Account on the tape menu."}];
 
 /* =====================================================================
    PICTURES AND SOUNDS
@@ -3771,6 +3796,9 @@ const Sound = {
     return s;
   },
 
+  // Turn every speaker except `keep` down to `level` (1 = normal). Used during phone calls.
+  duck(keep, level) { for (const s of this.speakers) if (s !== keep && s.duck !== level) { s.duck = level; s.apply(); } },
+
   // Silence everything (the game's "stop all sounds")
   stopAll() { for (const s of this.speakers) s.stopAll(); }
 };
@@ -3791,13 +3819,17 @@ class Speaker {
     this.music.connect(Sound.musicBus);
     this.sfx.connect(Sound.sfxBus);
     this.playing = new Map();     // sound name -> what is playing
+    this.duck = this.boost = 1;   // extra volume changes (ducking, call volume)
     this.setVolume(volume);
   }
 
   setVolume(v) {
     this.volume = Math.max(0, Math.min(100, v));
-    this.music.gain.value = this.sfx.gain.value = this.volume / 100;
+    this.apply();
   }
+  apply() { this.music.gain.value = this.sfx.gain.value = this.volume / 100 * this.duck * this.boost; }
+  pause() { for (const h of this.playing.values()) if (h.pause) h.pause(); }
+  resume() { for (const h of this.playing.values()) if (h.resume) h.resume(); }
 
   /* Play a sound. Starting a sound that is already playing on this
      speaker starts it over. Options: loop (repeat forever).
@@ -3808,13 +3840,26 @@ class Speaker {
     const handle = { done: true, stop() {} };
     if (!buffer) { if (!path) console.warn("No sound", group, name); return handle; }
     this.stop(name);
-    const src = Sound.ctx.createBufferSource();
-    src.buffer = buffer;
-    src.loop = !!o.loop;
     const gain = Sound.ctx.createGain();          // this sound's own volume (for fading out)
-    src.connect(gain).connect(MUSIC_NAMES.has(name) ? this.music : this.sfx);
+    gain.connect(MUSIC_NAMES.has(name) ? this.music : this.sfx);
+    let src, startedAt, at = 0, paused = false;   // `at` = how far in we were when paused
+    const start = () => {
+      src = Sound.ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = !!o.loop;
+      src.connect(gain);
+      src.onended = () => { handle.done = true; if (this.playing.get(name) === handle) this.playing.delete(name); };
+      startedAt = Sound.ctx.currentTime;
+      src.start(0, at);
+    };
     handle.done = false;
     handle.stop = () => { try { src.stop(); } catch (e) {} handle.done = true; };
+    handle.pause = () => {
+      if (paused || handle.done) return;
+      paused = true; at += Sound.ctx.currentTime - startedAt;
+      src.onended = null; src.stop();
+    };
+    handle.resume = () => { if (paused && !handle.done) { paused = false; start(); } };
     // fade to silence over `secs` seconds, then stop
     handle.fadeOut = secs => {
       const t = Sound.ctx.currentTime;
@@ -3822,8 +3867,7 @@ class Speaker {
       gain.gain.linearRampToValueAtTime(0, t + secs);
       try { src.stop(t + secs); } catch (e) {}
     };
-    src.onended = () => { handle.done = true; if (this.playing.get(name) === handle) this.playing.delete(name); };
-    src.start();
+    start();
     this.playing.set(name, handle);
     return handle;
   }
@@ -4075,7 +4119,16 @@ const Pause = {
   SCREENS: ["title", "custom", "night"],
 
   attach(game) { this.game = game; this.build(); },
-  allowed(screen) { return this.SCREENS.includes(screen); },
+  allowed(screen) { return Mp.active || this.SCREENS.includes(screen); },   // multiplayer: any screen
+
+  // Night 1: the pause button glows with "Read me for help!" until the journal is opened
+  hint(on) {
+    this.build();
+    this.btn.classList.toggle("help", on);
+    this.helpTag.hidden = !on || this.btn.hidden;
+    this.el.querySelector(".journal").classList.toggle("help", on);
+    this.el.querySelector(".journal").textContent = on ? "JOURNAL: Read me for help!" : "JOURNAL (HELP GUIDE)";
+  },
 
   // the II button shows on the title, custom night and night screens
   showButton(on) {
@@ -4086,6 +4139,7 @@ const Pause = {
   canPause() {
     const g = this.game;
     if (!g || !this.allowed(g.screen)) return false;
+    if (Mp.active) return true;                       // multiplayer: nothing stops, so always fine
     if (g.screen !== "night") return true;            // title / custom night screen: always
     const n = g.n;
     return !!n && !n.frozen && !n.jumpscare;          // a night: not mid-jumpscare
@@ -4102,15 +4156,19 @@ const Pause = {
   show() {
     if (this.open || !this.canPause()) return;
     this.open = true;
-    this.game.paused = true;
-    try { Sound.ctx.suspend(); } catch (e) {}
+    // Multiplayer: the menu is yellow and time keeps going for everyone (only your phone call waits).
+    const mp = Mp.active;
+    this.el.classList.toggle("mp", mp);
+    this.el.querySelector(".hint").textContent = mp ? "Time is still running! Esc = back to the game" : "Esc = resume";
+    this.game.held?.clear(); this.game.mouse.down = false;      // let go of lights and buttons
+    if (!mp) { this.game.paused = true; try { Sound.ctx.suspend(); } catch (e) {} }
     ItemBar.show(false);
     this.el.hidden = false;
     const g = this.game, n = g.n;
     // QUIT TO TITLE only makes sense in the main game when you're not on the title already
     // (Story Mode has no title screen, so its only way out is BACK TO HUB)
-    this.el.querySelector(".quit").hidden = Story.on || g.screen === "title";
-    this.el.querySelector(".hub").textContent = Story.on ? "BACK TO HUB" : "BACK TO TAPE SELECT";
+    this.el.querySelector(".quit").hidden = mp || Story.on || g.screen === "title";
+    this.el.querySelector(".hub").textContent = mp ? "LEAVE MULTIPLAYER" : Story.on ? "BACK TO HUB" : "BACK TO TAPE SELECT";
     // the little line under PAUSE: where you are
     let where = "TAPE " + TAPE;
     if (g.screen === "night") where += "  ·  NIGHT " + (g.level > 6 ? "C" : g.level) + "  ·  " + (n.hour === 0 ? 12 : n.hour) + " AM";
@@ -4128,13 +4186,13 @@ const Pause = {
     if (quiet) return;
     this.game.paused = false;
     try { Sound.ctx.resume(); } catch (e) {}
-    ItemBar.show(this.game.screen === "night");
+    ItemBar.show(this.game.screen === "night" && !Mp.active);
     canvas.focus();
   },
   // the tape calls this when its settings panel closes
   afterSettings() {
     if (!this.open) return;
-    this.game.paused = true;
+    this.game.paused = !Mp.active;
     this.el.hidden = false;
   },
   // QUIT TO TITLE (main game only)
@@ -4170,6 +4228,15 @@ const Pause = {
       #pauseMenu { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center;
         background: rgba(0,0,0,.78); font-family: "VCR OSD Mono", monospace; color: #fff; }
       #pauseMenu[hidden] { display: none; }
+      /* multiplayer: yellowish and see-through, so you can tell the game is still going */
+      #pauseMenu.mp { background: rgba(60,45,0,.6); }
+      #pauseMenu.mp .box { background: linear-gradient(#b8890c, #8a6400); }
+      /* Night 1 help highlight */
+      #pauseBtn.help, #pauseMenu button.help { border-color: #ffcf3f; animation: helpGlow 1s infinite alternate; }
+      #helpTag { position: absolute; right: calc(var(--u, 2px) * 30); top: calc(var(--u, 2px) * 8); z-index: 4; pointer-events: none;
+        background: #ffcf3f; color: #000; border: 2px solid #000; border-radius: 6px; padding: 2px 8px; font: calc(var(--u, 2px) * 9) "VCR OSD Mono", monospace; }
+      #helpTag[hidden] { display: none; }
+      @keyframes helpGlow { from { box-shadow: 0 0 2px #ffcf3f; } to { box-shadow: 0 0 16px 5px #ffcf3f; } }
       #pauseMenu .box { width: min(92vw, 420px); background: linear-gradient(#1846e0, #0d2fb8); border: 4px solid #fff;
         box-shadow: 10px 10px 0 #000; padding: 22px 24px; text-align: center; position: relative; overflow: hidden; }
       #pauseMenu .box::after { content: ""; position: absolute; inset: 0; pointer-events: none;
@@ -4192,6 +4259,9 @@ const Pause = {
     this.btn.onpointerdown = e => e.stopPropagation();
     this.btn.onclick = e => { e.stopPropagation(); this.btn.blur(); this.show(); };
     (document.getElementById("frame") || document.body).append(this.btn);
+    this.helpTag = document.createElement("div");
+    this.helpTag.id = "helpTag"; this.helpTag.hidden = true; this.helpTag.textContent = "Read me for help!";
+    (document.getElementById("frame") || document.body).append(this.helpTag);
 
     const el = this.el = document.createElement("div");
     el.id = "pauseMenu"; el.hidden = true; el.setAttribute("data-nomeme", "");
@@ -4205,10 +4275,13 @@ const Pause = {
         <div class="hint">Esc = resume</div>
       </div>`;
     el.querySelector(".resume").onclick = () => this.close();
-    el.querySelector(".journal").onclick = () => Journal.open(this.game.journal());
+    el.querySelector(".journal").onclick = () => { if (this.game.n) this.game.n.readGuide = true; Journal.open(this.game.journal()); };
     el.querySelector(".settings").onclick = () => { el.hidden = true; openSettings(); };
     el.querySelector(".quit").onclick = () => this.quit();
-    el.querySelector(".hub").onclick = () => this.toHub();
+    el.querySelector(".hub").onclick = async () => {
+      if (!Mp.active) return this.toHub();
+      await Mp.leave(); this.close(true); this.game.showTitle();
+    };
     document.body.append(el);
 
     // a night pauses by itself when you switch tabs or windows (not the title / custom screens)
@@ -4450,6 +4523,102 @@ function journalItems(extra) {
     ],
   };
 }
+
+
+/* =====================================================================
+   extras.js (both tapes, pasted in after pause.js)
+   CallUI: pause and volume buttons for phone calls, and it turns every
+           other sound down while a call is playing.
+   Camp:   anti camping. 30 seconds without looking at a camera and you
+           start "losing reality" until you look at one again.
+   ===================================================================== */
+"use strict";
+
+const CallUI = {
+  QUIET: 0.3,        // how loud everything else is during a call (1 = normal)
+  volume: 100,       // call volume in percent, remembered in this browser
+
+  // the three buttons sit to the right of the call banner
+  buttons(pb) {
+    const x = pb.x + pb.w + 4, y = pb.y + 12;
+    return [{ id: "pause", x, y, w: 22, h: 18 }, { id: "down", x: x + 25, y, w: 18, h: 18 }, { id: "up", x: x + 78, y, w: 18, h: 18 }];
+  },
+  hit(x, y, pb, n) {
+    if (n.phone !== "talking") return null;
+    return this.buttons(pb).find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) || null;
+  },
+  // true = the click was on one of the call buttons
+  click(game, x, y) {
+    const b = this.hit(x, y, game.phoneBox(), game.n);
+    if (!b) return false;
+    if (b.id === "pause") game.n.callPaused = !game.n.callPaused;
+    else {
+      this.volume = Math.max(20, Math.min(160, this.volume + (b.id === "up" ? 20 : -20)));
+      try { localStorage.setItem("frae-callvol", this.volume); } catch (e) {}
+    }
+    return true;
+  },
+  // is the call on hold? (the pause button, or the multiplayer pause menu)
+  held(n) { return !!n.callPaused || (Mp.active && Pause.open); },
+
+  // runs every update, on every screen, so the other sounds always come back
+  tick(game) {
+    const n = game.n, sp = game.sp.phone;
+    const talking = game.screen === "night" && !!n && n.phone === "talking" && !n.jumpscare && !n.frozen;
+    const held = talking && this.held(n);
+    sp.boost = talking ? this.volume / 100 : 1;
+    sp.apply();
+    if (held) sp.pause(); else sp.resume();
+    Sound.duck(sp, talking && !held ? this.QUIET : 1);
+    Mp.duckVoice(talking && !held ? this.QUIET : 1);
+    Pause.hint(game.screen === "night" && game.level === 1 && !!n && !n.readGuide);   // "Read me for help!"
+  },
+  draw(ctx, game) {
+    const n = game.n;
+    if (n.phone !== "talking") return;
+    const [p, d, u] = this.buttons(game.phoneBox());
+    ctx.save();
+    ctx.font = 'bold 10px "Sans Serif"'; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const [b, label] of [[p, n.callPaused ? "\u25B6" : "II"], [d, "-"], [u, "+"]]) {
+      ctx.fillStyle = "rgba(28,28,32,0.92)"; ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = "#fff"; ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 0.5);
+    }
+    ctx.fillText(this.volume + "%", (d.x + d.w + u.x) / 2, d.y + d.h / 2 + 0.5);
+    ctx.restore();
+  },
+};
+try { CallUI.volume = Number(localStorage.getItem("frae-callvol")) || 100; } catch (e) {}
+
+const Camp = {
+  AFTER: 30,         // seconds without a camera before reality breaks
+
+  update(n) {
+    if (n.camsUp || n.powerOut) {                 // looking at a camera fixes everything
+      if (n.camp) n.maskArmed = n.monitorArmed = false;   // the bars move back: don't trigger one by accident
+      n.camp = false; n.campT = 0;
+      return;
+    }
+    n.campT = (n.campT || 0) + TICK;
+    n.camp = n.campT >= this.AFTER;
+  },
+  // glitch strips and slow color inverting, drawn over the finished office
+  draw(ctx, n) {
+    if (!n.camp || n.stare || n.jumpscare) return;
+    const c = ctx.canvas, k = c.width / 480;
+    const over = n.campT - this.AFTER;
+    const strength = Math.min(1, 0.3 + over / 15);      // gets worse the longer you wait
+    for (let i = 0; i < 7; i++) {
+      if (Math.random() > strength) continue;
+      const y = Math.random() * 340, h = 4 + Math.random() * 18, dx = (Math.random() - 0.5) * 60 * strength;
+      ctx.drawImage(c, 0, y * k, c.width, h * k, dx, y, 480, h);
+    }
+    // inverted for 3 seconds out of every 8 (slow on purpose, fast flashing can hurt)
+    if (over % 8 > 5) {
+      ctx.save(); ctx.globalCompositeOperation = "difference"; ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 480, 360); ctx.restore();
+    }
+  },
+};
 
 
 /* =====================================================================
@@ -7046,6 +7215,7 @@ class Game {
     this.smooth.snapshot();
     this.tick++;
     Mp.tick();
+    CallUI.tick(this);                 // call pause / volume, and quieter sounds during calls
     if (!this.paused) {
       this.scripts.update();
       if (this.screen === "title") this.updateTitle();
@@ -7075,7 +7245,7 @@ class Game {
   go(screen) {
     if (screen !== "night") ItemBar.show(false);          // item bar: nights only
     Pause.game = this;
-    Pause.showButton(Pause.allowed(screen) && !Mp.active);   // II button: title, custom night and nights (not in multiplayer)
+    Pause.showButton(Pause.allowed(screen));   // II button
     if (screen !== "night" && Mp.active) Mp.reset();       // tell the others I am not in the night any more
     this.scripts.stopAll();
     this.layers = [];
@@ -7346,7 +7516,7 @@ class Game {
       this.screen = "black";
       this.sp.music.stopAll();
       let t = 0;
-      yield () => (t += TICK) >= 6 || this.clicks.length > 0;
+      yield () => (t += TICK) >= 30 || this.clicks.length > 0;   // 30 seconds, or click to skip
       yield* this.fade(ad, 0, 30);
       this.startIntro();
     }.call(this));
@@ -7449,7 +7619,7 @@ class Game {
     ItemBar.attach(this);
     ItemBar.show(!Mp.active);                // shop items are off in multiplayer (they change the AI)
     Pause.attach(this);
-    Pause.showButton(!Mp.active);
+    Pause.showButton(true);
   }
 
   // A short how-to on the first night
@@ -7505,7 +7675,7 @@ class Game {
       n.callTime = 0;
       // night 5: two seconds of that and the phone goes at the wall
       if (this.level === 5) this.scripts.run("throw", function* () {
-        yield 2;
+        yield () => n.callTime >= 2;      // (call time, so pausing the call waits too)
         if (n.phone === "talking") this.startPhoneThrow(() => { call.stop(); this.scripts.stop("phone"); n.phone = "off"; });
       }.call(this));
       this.scripts.run("phone", function* () {
@@ -7534,7 +7704,7 @@ class Game {
   phoneBox() { return { x: 8, y: 52, w: 160, h: 42 }; }
   updatePhone() {
     const n = this.n;
-    if (n.phone === "talking") n.callTime += TICK;
+    if (n.phone === "talking" && !CallUI.held(n)) n.callTime += TICK;
     const show = this.smooth.get("phoneShow") || 0;
     this.smooth.set("phoneShow", clamp(show + (n.phone === "off" ? -0.15 : 0.15), 0, 1));
     this.sp.phone.setVolume(n.camsUp ? 55 : 100);
@@ -7578,6 +7748,7 @@ class Game {
     ctx.fillStyle = "#fff";
     ctx.fill(PHONE_ICON);
     ctx.restore();
+    CallUI.draw(ctx, this);            // pause + volume buttons
   }
 
   /* --------------------------------------------------------------
@@ -7714,12 +7885,12 @@ class Game {
     if (next === "office") {
       // a mask on while they are at the vent sends them back (they think you are one of them)
       if ((here === "ventL" || here === "ventR") && this.worldMask()) return this.sendBack(who);
-      // they only sneak in while somebody is looking at the cameras
-      if (!this.worldCams() || this.taken("office", who)) return;
+      // they walk in whether you are on the monitor or not
+      if (this.taken("office", who)) return;
       if (who === "bb") return this.bbEnters();
       if (who === "mangle") return this.mangleEnters();
       n.at[who] = "office";
-      n.visit = { who, t: 0, started: false, masked: 0 };
+      n.visit = { who, t: 0, started: false, masked: 0, front: !this.worldCams() };   // front = walked in while you watched
       this.sp.steps.setVolume(60);
       this.sp.steps.play("Left Vent", "ventwalk1");
       return;
@@ -7905,7 +8076,7 @@ class Game {
       return;
     }
     v.t += TICK;
-    const grace = this.level <= 2 ? 1.6 : 1.1;
+    const grace = this.level <= 2 || v.front ? 1.6 : 1.1;
     if (this.teamMasked()) {                 // multiplayer: EVERY player must wear the mask
       v.masked += TICK;
       if (v.masked > (v.leaveAt || (v.leaveAt = randFloat(3, 5.5)))) {
@@ -8171,10 +8342,11 @@ class Game {
       const dx = m.x - 240;
       let pan = this.smooth.get("pan");
       const speed = Math.abs(dx) > 150 ? 15 : Math.abs(dx) > 70 ? 6 : 0;
-      pan = clamp(pan - Math.sign(dx) * speed, -95, 95);
+      pan = clamp(pan - Math.sign(dx) * speed * (n.camp ? -1 : 1), -95, 95);   // camping: left goes right
       this.smooth.set("pan", pan);
     }
 
+    Camp.update(n);
     this.updateBars();
     this.updateOxygen();
     this.updateLights();
@@ -8199,8 +8371,8 @@ class Game {
 
     for (const c of this.clicks) this.nightClick(c.x, c.y);
     for (const k of this.keys) {
-      if (k === "mask") this.toggleMask();
-      if (k === "cams") this.toggleMonitor();
+      if (k === (n.camp ? "cams" : "mask")) this.toggleMask();       // camping: Q and E trade places
+      else if (k === (n.camp ? "mask" : "cams")) this.toggleMonitor();
     }
     if (Mp.active) this.mpPublish();         // tell the others about my camera, mask, monitor and lights
   }
@@ -8208,8 +8380,9 @@ class Game {
   // The two bars at the bottom: move the mouse over them (move off and back to use again)
   updateBars() {
     const n = this.n, m = this.mouse;
-    const onMask = m.y > SY(-150) && m.x > SX(-240) && m.x < SX(-5);
-    const onCams = m.y > SY(-150) && m.x > SX(5) && m.x < SX(240);
+    const left = m.y > SY(-150) && m.x > SX(-240) && m.x < SX(-5);
+    const right = m.y > SY(-150) && m.x > SX(5) && m.x < SX(240);
+    const onMask = n.camp ? right : left, onCams = n.camp ? left : right;   // camping swaps the bars
     if (m.y < SY(-140)) { n.maskArmed = true; n.monitorArmed = true; }
     if (onMask && n.maskArmed && !n.camsUp) { n.maskArmed = false; this.toggleMask(); }
     if (onCams && n.monitorArmed && !n.maskUp) { n.monitorArmed = false; this.toggleMonitor(); }
@@ -8224,8 +8397,8 @@ class Game {
     // vent light buttons (hold them) or A / D
     const onLeft = m.down && hits(pic("Light Left", "0"), SX(pan - 300), SY(-15), 65, m.x, m.y);
     const onRight = m.down && hits(pic("Right Right", "0"), SX(pan + 300), SY(-15), 65, m.x, m.y);
-    const ventL = office && ok && (onLeft || this.held.has("left"));
-    const ventR = office && ok && !ventL && (onRight || this.held.has("right"));
+    const ventL = office && ok && (onLeft || this.held.has(n.camp ? "right" : "left"));
+    const ventR = office && ok && !ventL && (onRight || this.held.has(n.camp ? "left" : "right"));
     // flashlight: SPACE / F / Ctrl, or click and hold on the room (not on a button or bar)
     const mouseLight = m.down && !onLeft && !onRight && m.y < SY(-140) && !this.onPhone(m.x, m.y);
     const want = this.held.has("flash") || mouseLight;
@@ -8249,6 +8422,7 @@ class Game {
   }
   onPhone(x, y) {
     const pb = this.phoneBox();
+    if (CallUI.hit(x, y, pb, this.n)) return true;      // the pause / volume buttons count too
     return this.n.phone !== "off" && x >= pb.x && x <= pb.x + pb.w && y >= pb.y && y <= pb.y + pb.h;
   }
   onMap(x, y) {
@@ -8269,6 +8443,7 @@ class Game {
 
   nightClick(x, y) {
     const n = this.n;
+    if (CallUI.click(this, x, y)) return;
     if (this.onPhone(x, y)) { this.phoneTap(); return; }
     if (n.camsUp) {
       // setting the bear trap: the hall / vent spots too
@@ -8326,45 +8501,42 @@ class Game {
       you: { x: (340 - SX(139)) / 0.45, y: (318 - SY(-73)) / 0.45 },
     });
     const head = who => journalPicture((g, s) => drawActor(g, who, [6, 6, s - 6, s - 6], { mode: "head", still: true }));
+    // name: [type, counters, [one short line: what to do]]
+    const V = (type, side, light) => [type, [["vent", side + " vent light"], ["mask", "Mask on"]], [light]];
     const INFO = {
-      tfreddy: ["Toy", [["flash", "See him"], ["mask", "Mask on"]], ["Walks down the hallway, then slips in while your monitor is up."], "When the lights flicker, mask on within a second."],
-      tbonnie: ["Toy", [["vent", "Right vent light"], ["mask", "Mask on"]], ["Crawls in through the RIGHT vent."], "Mask on while she's in the vent opening and she goes all the way back."],
-      tchica:  ["Toy", [["vent", "Left vent light"], ["mask", "Mask on"]], ["Crawls in through the LEFT vent. Sometimes stops in the hallway first."], "Mask on while she's in the vent opening and she goes all the way back."],
-      mangle:  ["Toy, broken", [["radio", "Listen"], ["vent", "Right vent light"], ["mask", "Mask on"]], ["Her radio static gets louder the closer she is. Once inside she hangs from the ceiling."], "If she's in, flip the monitor as little as you can."],
-      bb:      ["The vents", [["vent", "Left vent light"], ["mask", "Mask on"]], ["Doesn't hurt you, but if he gets in your lights break until 6 AM."], "Without lights you can't stop Withered Endo."],
-      puppet:  ["The music box", [["music", "Wind it up"]], ["Sleeps while the music box on CAM 11 plays. When it runs out, he comes and nothing stops him."], "Never let the music box get under half."],
-      wfreddy: ["Withered", [["flash", "See him"], ["mask", "Mask on"]], ["Walks down the hallway, then slips in while your monitor is up."], "When the lights flicker, mask on within a second."],
-      wbonnie: ["Withered", [["vent", "Left vent light"], ["mask", "Mask on"]], ["Crawls in through the LEFT vent, or cuts through the hallway."], "Mask on while he's in the vent opening and he goes all the way back."],
-      wchica:  ["Withered", [["vent", "Right vent light"], ["mask", "Mask on"]], ["Crawls in through the RIGHT vent."], "Mask on while she's in the vent opening and she goes all the way back."],
-      foxy:    ["Withered", [["flash", "Flash, flash, flash"]], ["Stands in your hallway. Flash him again and again until he walks away. The mask does nothing."], "If he lunges, tap to keep his head inside the outline."],
-      golden:  ["Very rare", [["mask", "Mask on"], ["monitor", "Lift the monitor"]], ["Slumped in your office when you put the monitor down."], "Mask on or lift the monitor within 1.5 seconds."],
+      tfreddy: ["Toy", [["flash", "See him"], ["mask", "Mask on"]], ["Uses the hall. Lights flicker: mask on!"]],
+      tbonnie: V("Toy", "Right", "Right vent. See her there: mask on."),
+      tchica:  V("Toy", "Left", "Left vent. See her there: mask on."),
+      mangle:  ["Toy, broken", [["radio", "Listen"], ["vent", "Right vent light"], ["mask", "Mask on"]], ["Loud static means close. Mask on at the right vent."]],
+      bb:      V("The vents", "Left", "Mask on at the left vent, or your lights break."),
+      puppet:  ["The music box", [["music", "Wind it up"]], ["Keep the CAM 11 music box wound."]],
+      wfreddy: ["Withered", [["flash", "See him"], ["mask", "Mask on"]], ["Uses the hall. Lights flicker: mask on!"]],
+      wbonnie: V("Withered", "Left", "Left vent or hall. Mask on."),
+      wchica:  V("Withered", "Right", "Right vent. See her there: mask on."),
+      foxy:    ["Withered", [["flash", "Flash, flash, flash"]], ["Flash him until he leaves. The mask won't work."]],
+      golden:  ["Very rare", [["mask", "Mask on"], ["monitor", "Lift the monitor"]], ["Mask on or monitor up, fast."]],
     };
     const ROUTE = { puppet: [11], foxy: [8, "hall"], golden: ["office"] };
     const entities = ORDER.map(who => {
-      const [sub, counters, text, tip] = INFO[who];
+      const [sub, counters, text] = INFO[who];
       const route = ROUTE[who] || PATHS[who];
-      return { name: CAST[who].name, sub, img: head(who), route: route.map(short), counters, map: map(route), text, tips: [tip] };
+      return { name: CAST[who].name, sub, img: head(who), route: route.map(short), counters, map: map(route), text };
     });
     const mech = [
-      { name: "The mask", pix: "mask", text: ["Q (or the bottom-left bar). When the lights flicker someone is in the office: mask on until they leave.", "Mask on while someone sits in a vent opening sends them all the way back."],
-        tips: ["It does nothing against Withered Endo or the Puppet."] },
-      { name: "Oxygen", pix: "skull", text: ["The mask uses up air (the O2 bar, top left). It runs out after about 14 seconds and fills back up when you take the mask off.",
-          "Run out and the mask comes off: you can't wear it for 15 seconds, everyone moves 1 or 2 steps closer, and you can barely see."],
-        tips: ["Take the mask off as soon as they leave, so the bar can fill back up."] },
-      { name: "Flashlight", pix: "flash", text: ["Hold SPACE, F or Ctrl (or click and hold) to light the hallway. It uses battery (top left)."] },
-      { name: "Vent lights", pix: "vent", text: ["Hold A or D (or the LIGHT buttons) to see who's in the left or right vent opening."] },
-      { name: "The monitor", pix: "monitor", text: ["E (or the bottom-right bar). Nobody gets in while you look at the office, only while the monitor is up.", "The night moves a little faster while it's up."] },
-      { name: "The music box", pix: "music", text: ["On CAM 11. Hold WIND UP to wind it. If it runs out, the Puppet comes.", "It winds down a little faster while you wear the mask."] },
-      { name: "The clock", pix: "clock", text: ["12 AM to 6 AM, 70 seconds an hour. Everyone gets more active at 3 and 5 AM."] },
-      { name: "The figurine", pix: "eye", text: ["Miggy lives on your desk. Every night he stands somewhere new, and his pose copies whoever will be the busiest that night."],
-        tips: ["Singing: Toy Eddy. Guitar: Toy Cheddy. Holding something out: Toy Weddy. Knocked over: Meyg. Waving: the Peepeepoopoo Monster. Arms out: the Puppet. Slumped: Withered Eddy. Reaching: Withered Cheddy. Arms wide: Withered Weddy. Running: Withered Endo. Sitting: Golden Eddie."] },
-      { name: "Phone calls", pix: "phone", text: ["The phone rings when a night starts. Pick up for advice, or hang up."] },
+      { name: "The mask", pix: "mask", text: ["Q. Wear it when lights flicker or someone is in a vent."] },
+      { name: "Oxygen", pix: "skull", text: ["The mask runs out of air in 14 seconds. Take it off to refill."] },
+      { name: "Lights", pix: "flash", text: ["SPACE for the hall. A and D for the vents. They use battery."] },
+      { name: "The monitor", pix: "monitor", text: ["E opens the cameras."] },
+      { name: "Don't camp", pix: "eye", text: ["30 seconds with no cameras and you start losing reality. Look at a camera to fix it."] },
+      { name: "The music box", pix: "music", text: ["Hold WIND UP on CAM 11."] },
+      { name: "The clock", pix: "clock", text: ["Survive until 6 AM."] },
+      { name: "The figurine", pix: "eye", text: ["Miggy's pose hints at who is busiest tonight."] },
+      { name: "Phone calls", pix: "phone", text: ["Click to pick up or hang up. II pauses, + and - change volume."] },
     ];
     const through = c => Object.keys(PATHS).filter(w => PATHS[w].includes(c) || Object.entries(DETOURS[w] || {}).some(([a, b]) => String(a) === String(c) || b === c)).map(w => CAST[w].name);
     const NOTE = { 5: "Left vent tunnel.", 6: "Right vent tunnel.", 7: "The hallway is right after this.", 8: "Withered Endo waits here.",
                    9: "The toys start here.", 11: "The music box: hold WIND UP.", 12: "Meyg starts here." };
-    const cams = [{ name: "The map", pix: "cam", map: map([]), text: ["You're the red square. HALL is in front of you, L VT and R VT are the vent openings."],
-        tips: ["Stay on the cameras too long while someone is in the office and they pull the monitor down."] },
+    const cams = [{ name: "The map", pix: "cam", map: map([]), text: ["You're the red square. L VT and R VT are the vents."] },
       ...Object.keys(CAMS).map(Number).map(c => ({ name: "CAM " + String(c).padStart(2, "0") + "  " + CAMS[c], pix: "cam", map: map([c]),
         text: [[NOTE[c], through(c).length ? "Walks through: " + through(c).join(", ") + "." : ""].filter(Boolean).join(" ") || "Nobody walks through here."] }))];
     const tonight = [];
@@ -9048,6 +9220,7 @@ class Game {
       draw(ctx, pic("Sprite3", "88"), SX(-15), SY(15) + bob, { size: 150 });
     }
     this.drawHurt(ctx);                       // out of air: dark red edges
+    Camp.draw(ctx, n);                        // losing reality
     this.drawHud(ctx, a);
     if (n.halluc && !n.camsUp) {
       if (n.halluc === "bbEyes") drawSpot(ctx, EXTRA_SPOTS.bbEyes, SX(pan + 100), SY(-150), 50);
@@ -9233,7 +9406,7 @@ class Game {
     draw(ctx, pic("Sprite12", String(bars)), SX(-215), SY(145), { size: 50 });
     // the mask's oxygen (shows while you wear it, while it fills back up, and while you can't put it on)
     if (n.maskUp || n.oxygen < 1 || n.maskLock > 0) {
-      const w = 80, h = 7, x = SX(-120) - w / 2, y = 318, low = n.oxygen < 0.25;       // just above the mask bar
+      const w = 80, h = 7, x = SX(n.camp ? 120 : -120) - w / 2, y = 318, low = n.oxygen < 0.25;       // just above the mask bar
       this.text(ctx, "O2", x - 4, y + 7, { size: 9, align: "right", shadow: "#000", color: low ? "#ff5040" : "#fff" });
       ctx.save();
       ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
@@ -9244,9 +9417,10 @@ class Game {
       if (n.maskLock > 0) this.text(ctx, W("Office", "NO AIR") + " " + Math.ceil(n.maskLock), x + w + 6, y + 7, { size: 9, color: "#ff5040", shadow: "#000" });
       else if (n.maskUp && low && Math.floor(this.tick / 8) % 2) this.text(ctx, W("Office", "LOW AIR!"), 240, 300, { size: 14, align: "center", color: "#ff5040", font: "Press Start 2P", shadow: "#000" });
     }
-    // the two bars at the bottom (hidden while you use them)
-    if (!n.camsUp && !n.monitorFrame && !n.maskFrame) draw(ctx, pic("Sprite2", "119"), SX(-120), SY(-165), { size: 50, alpha: n.maskUp ? 0.8 : 1 });
-    if (!n.maskUp && !n.maskFrame && !n.monitorFrame) draw(ctx, pic("Sprite1", "95"), SX(120), SY(-165), { size: 50 });
+    // the two bars at the bottom (hidden while you use them). Camping swaps their sides.
+    const side = n.camp ? -1 : 1;
+    if (!n.camsUp && !n.monitorFrame && !n.maskFrame) draw(ctx, pic("Sprite2", "119"), SX(-120 * side), SY(-165), { size: 50, alpha: n.maskUp ? 0.8 : 1 });
+    if (!n.maskUp && !n.maskFrame && !n.monitorFrame) draw(ctx, pic("Sprite1", "95"), SX(120 * side), SY(-165), { size: 50 });
     // music box warning (yellow, then red when almost empty)
     if (n.musicBox < 0.35 && n.puppet === 0 && Math.floor(this.tick / 8) % 2 === 0) {
       const red = n.musicBox < 0.15;
@@ -9315,8 +9489,8 @@ function visitorSlides(who) {
     "The flashlight does not send " + name + " away. Be ready with the mask."] });
   out.push(
     { title: "Getting in", text: [
-      "Nobody gets into the office while you are looking at the office. They only slip in while your camera monitor is UP.",
-      "When you put the monitor down and the lights start flickering, someone is in here."],
+      "They can walk in while you are on the monitor OR looking at the office.",
+      "When the lights start flickering, someone is in here."],
       tip: "Stay on the cameras too long and they pull the monitor down themselves." },
     { title: "Mask on, fast", text: [
       "The moment the lights flicker, put the MASK on (Q or the bottom-left bar).",
@@ -9356,7 +9530,7 @@ const GUIDE_SLIDES = {
     { title: "Listen for her", text: ["Her radio crackles louder the closer she gets.",
       "Loud static means she is in the hallway or the right vent."] },
     { title: "The right vent", text: ["Check the right vent light (D). Put the MASK on while she is in the opening and she goes all the way back to CAM 12 Kid's Cove.",
-      "Like everyone else she only gets in while your monitor is up."] },
+      "She can get in even when your monitor is down."] },
     { title: "Once she's in", text: ["She hangs from the ceiling and the static never stops. You cannot get her out.",
       "After a while, every time you put the monitor down she may drop on you (1 in 3)."],
       tip: "Once she is in, flip the monitor as little as you can until 6 AM." },
@@ -10709,7 +10883,7 @@ function askGoldenRate() {
   $("#askText").textContent = T("Golden Freddy Rate?") + " (1 in " + game.goldenRate + ")";
   input.value = "";
   form.hidden = false;
-  game.paused = true;
+  game.paused = !Mp.active;      // (multiplayer never freezes)
   input.focus();
   form.onsubmit = e => {
     e.preventDefault();
@@ -10817,7 +10991,7 @@ function buildSettings() {
          showFiles();
        } }, T("CHANGE"))),
     el("div", { class: "row" }, el("span", { class: "label" }, T("Font")),
-       el("div", { class: "pair" }, fontBtn("Original", "original"), fontBtn("Dyslexic", "dyslexic"),
+       el("div", { class: "pair" }, fontBtn("Original", "original"), fontBtn("Dylesxic", "dyslexic"),
           fontBtn("whoo hoo super mario on the ps4", "mario"))),
     el("div", { class: "row" }, el("span", { class: "label" }, T("Music")), ...slider("music")),
     el("div", { class: "row" }, el("span", { class: "label" }, T("Sound")), ...slider("sound")),
@@ -10832,7 +11006,7 @@ function buildSettings() {
 function openSettings() {
   buildSettings();
   $("#settingsPanel").hidden = false;
-  game.paused = true;
+  game.paused = !Mp.active;      // (multiplayer never freezes)
   if (typeof Muffle !== "undefined") Muffle.on("settings");     // the song sounds muffled while Settings is open
 }
 function closeSettings() {
@@ -11152,7 +11326,7 @@ function showTab(which) {
   function close() { box?.remove(); box = null; }
   function open() {
     box = document.createElement("div");
-    box.style.cssText = "position:absolute;left:18%;right:18%;top:17%;z-index:3;background:#000d;border:2px solid #f7931e;color:#fff;text-align:center;padding:4px 8px;pointer-events:none;font:calc(var(--u,1px)*10) 'VCR OSD Mono','Share Tech Mono',monospace";
+    box.style.cssText = "position:absolute;left:18%;right:18%;top:29%;z-index:3;background:#000d;border:2px solid #f7931e;color:#fff;text-align:center;padding:4px 8px;pointer-events:none;font:calc(var(--u,1px)*10) 'VCR OSD Mono','Share Tech Mono',monospace";
     box.innerHTML = '<p style="margin:2px 0 5px"></p><button class="next">NEXT</button> <button class="skip">SKIP TUTORIAL</button>';
     box.querySelectorAll("button").forEach((b) => {
       b.style.cssText = "pointer-events:auto;font:inherit;color:#fff;background:#666;border:0;padding:3px 8px;cursor:pointer";
@@ -11303,6 +11477,7 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (e.target.tagName === "INPUT") return;     // typing in a box is not game input
+  if (Pause.open) return;                       // the pause menu is up (in multiplayer the game is still running)
   if (e.key === "ArrowLeft" && game.screen === "title" && $("#ask").hidden && $("#settingsPanel").hidden) { e.preventDefault(); askGoldenRate(); return; }
   if (HOLD_KEYS[e.key]) { e.preventDefault(); game.hold(HOLD_KEYS[e.key], true); }
   const k = KEY_NAMES[e.key] || (e.key === " " ? "enter" : null);
