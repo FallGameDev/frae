@@ -35,6 +35,7 @@ const CLOUD_CONFIG = {
    ===================================================================== */
 const GLOBAL_KEY = "frae-global";
 const GLOBAL_DEFAULTS = {
+  chat: { color: "" },      // multiplayer chat color (a hue, 0-359). "" = made from your account id
   visuals: {
     brightness: 100,   // 50-150 (%), a CSS filter on the game picture
     quality: "fast",   // "pixel" (no smoothing), "fast" (low smoothing), "pretty" (high smoothing, slower)
@@ -51,6 +52,16 @@ const GLOBAL_DEFAULTS = {
     chicken: false       // 10x easier, but no achievements
   }
 };
+
+// A player's chat hue: the one they rolled, or else one made from their account id (FNV-1a hash).
+// Every color is drawn bright (see chatColor), so none of them can come out brown.
+function playerHue(id, picked) {
+  if (Number.isInteger(picked) && picked >= 0 && picked < 360) return picked;
+  let h = 2166136261;
+  for (const c of String(id)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return (h >>> 0) % 360;
+}
+const chatColor = (hue) => `hsl(${hue} 90% 65%)`;
 
 const Global = {
   data: null,

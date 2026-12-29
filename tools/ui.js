@@ -635,7 +635,7 @@ function askGoldenRate() {
   $("#askText").textContent = T("Golden Freddy Rate?") + " (1 in " + game.goldenRate + ")";
   input.value = "";
   form.hidden = false;
-  game.paused = true;
+  game.paused = !Mp.active;      // (multiplayer never freezes)
   input.focus();
   form.onsubmit = e => {
     e.preventDefault();
@@ -743,7 +743,7 @@ function buildSettings() {
          showFiles();
        } }, T("CHANGE"))),
     el("div", { class: "row" }, el("span", { class: "label" }, T("Font")),
-       el("div", { class: "pair" }, fontBtn("Original", "original"), fontBtn("Dyslexic", "dyslexic"),
+       el("div", { class: "pair" }, fontBtn("Original", "original"), fontBtn("Dylesxic", "dyslexic"),
           fontBtn("whoo hoo super mario on the ps4", "mario"))),
     el("div", { class: "row" }, el("span", { class: "label" }, T("Music")), ...slider("music")),
     el("div", { class: "row" }, el("span", { class: "label" }, T("Sound")), ...slider("sound")),
@@ -758,7 +758,7 @@ function buildSettings() {
 function openSettings() {
   buildSettings();
   $("#settingsPanel").hidden = false;
-  game.paused = true;
+  game.paused = !Mp.active;      // (multiplayer never freezes)
   if (typeof Muffle !== "undefined") Muffle.on("settings");     // the song sounds muffled while Settings is open
 }
 function closeSettings() {
@@ -1040,3 +1040,64 @@ function showTab(which) {
   $("#paneUnpacked").hidden = which !== "unpacked";
   $("#panePacked").hidden = which !== "packed";
 }
+
+// ================= Night 1 tutorial (both tapes) =================
+// A step disappears once the player actually does it. Steps with no check have a NEXT button.
+(() => {
+  const STEPS = {
+    1: [
+      ["Welcome! Survive until 6 AM. Watch your POWER: everything uses it."],
+      ["Turn on a door LIGHT to check outside.", (g) => g.n.leftLight || g.n.rightLight],
+      ["See someone? Shut that door with the button above the light. Try it!", (g) => g.n.leftDoor || g.n.rightDoor],
+      ["Open the door again to save power.", (g) => !g.n.leftDoor && !g.n.rightDoor],
+      ["Open the CAMERAS to see where everyone is.", (g) => g.n.camsUp],
+      ["Tap the map to switch cameras. Put the monitor down when you're done.", (g) => !g.n.camsUp],
+      ["You're ready. Only use power when you need it. Good luck!"],
+    ],
+    2: [
+      ["Welcome! Survive until 6 AM."],
+      ["Shine your FLASHLIGHT down the hall (hold Space, or click and hold).", (g) => g.mpLit().hall],
+      ["Check both vents with their LIGHT buttons (or hold A and D).", (g) => g.mpLit().ventL || g.mpLit().ventR],
+      ["Put on the MASK (Q or the bottom left bar). Use it when someone is in your office.", (g) => g.n.maskUp],
+      ["Take the mask off.", (g) => !g.n.maskUp],
+      ["Open the CAMERAS (E or the bottom right bar).", (g) => g.n.camsUp],
+      ["Go to CAM 11 and hold WIND UP. Never let the music box run out!", (g) => g.n.camsUp && g.n.cam === 11 && g.n.winding],
+      ["You're ready. Lights, vents, music box, repeat. Good luck!"],
+    ],
+  };
+  let step = 0, box = null, running = false, skipped = false, doneAt = 0;
+  const tape = () => (location.pathname.includes("/2/") ? 2 : 1);
+  try { skipped = !!localStorage.getItem("frae-tutorial-skip" + tape()); } catch (e) {}
+
+  function show() {
+    const s = STEPS[tape()][step];
+    box.querySelector("p").textContent = "TIP " + (step + 1) + "/" + STEPS[tape()].length + ": " + s[0];
+    box.querySelector(".next").style.display = s[1] ? "none" : "";
+  }
+  const next = () => { doneAt = 0; if (++step >= STEPS[tape()].length) { step = 0; running = false; skipped = true; close(); } else show(); };
+  function close() { box?.remove(); box = null; }
+  function open() {
+    box = document.createElement("div");
+    box.style.cssText = "position:absolute;left:18%;right:18%;top:29%;z-index:3;background:#000d;border:2px solid #f7931e;color:#fff;text-align:center;padding:4px 8px;pointer-events:none;font:calc(var(--u,1px)*10) 'VCR OSD Mono','Share Tech Mono',monospace";
+    box.innerHTML = '<p style="margin:2px 0 5px"></p><button class="next">NEXT</button> <button class="skip">SKIP TUTORIAL</button>';
+    box.querySelectorAll("button").forEach((b) => {
+      b.style.cssText = "pointer-events:auto;font:inherit;color:#fff;background:#666;border:0;padding:3px 8px;cursor:pointer";
+      for (const ev of ["mousedown", "pointerdown", "touchstart"]) b.addEventListener(ev, (e) => e.stopPropagation());
+    });
+    box.querySelector(".next").onclick = next;
+    box.querySelector(".skip").onclick = () => { skipped = true; close(); try { localStorage.setItem("frae-tutorial-skip" + tape(), "1"); } catch (e) {} };
+    document.getElementById("frame").appendChild(box);
+    show();
+  }
+  setInterval(() => {
+    const g = typeof game !== "undefined" ? game : null;
+    // only Night 1, and never in multiplayer
+    const on = g && g.screen === "night" && g.level === 1 && !(typeof Mp !== "undefined" && Mp.active);
+    if (!on) { if (!g || g.screen !== "night") { running = false; if (g && g.screen === "title") skipped = !!localStorage.getItem("frae-tutorial-skip" + tape()); } return close(); }
+    if (!running) { running = true; step = 0; }
+    if (skipped || g.paused) return close();
+    if (!box) open();
+    const check = STEPS[tape()][step][1];
+    if (check && check(g)) { doneAt = doneAt || Date.now(); if (Date.now() - doneAt > 600) next(); }
+  }, 200);
+})();

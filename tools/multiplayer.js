@@ -165,7 +165,7 @@ const Mp = (() => {
     switch (type) {
       case "hello": send("beat", { night: S.night }); send("st", { ...S.my }); break;   // answer so the new player sees us
       case "beat": if (d.night && d.from === hostId() && S.night !== d.night) { S.night = d.night; refreshRoom(); } break;
-      case "chat": chatLine(d.name, String(d.text || "").slice(0, 200)); break;
+      case "chat": chatLine(d.name, String(d.text || "").slice(0, 200), d.from, d.hue); break;
       case "st": p.cam = d.cam; p.mask = !!d.mask; p.mon = !!d.mon; p.night = !!d.night; break;   // camera, mask, monitor
       case "flash": {
         const was = p.flash[d.kind] && now() - p.flash[d.kind] < FLASH_MS;
@@ -260,10 +260,10 @@ const Mp = (() => {
     init(o) {
       Object.assign(S.cfg, o); S.tape = o.tape;
       if (S.inited) return; S.inited = true;
-      // no pausing in multiplayer: the others keep playing
-      try { const orig = Pause.allowed.bind(Pause); Pause.allowed = (s) => (api.active ? false : orig(s)); } catch (e) {}
     },
     openLobby, showRoom, leave,
+    // voice chat goes quieter while a phone call plays
+    duckVoice(level) { for (const a of S.voice.audios.values()) if (a.volume !== level) a.volume = level; },
   };
 
   // Snapshot of the whitelisted game fields (the host sends, clients apply).
@@ -367,7 +367,7 @@ const Mp = (() => {
   }
   function sendChat() {
     const i = $("mpInput"); const t = i.value.trim(); if (!t) return;
-    i.value = ""; chatLine(S.me.name, t); send("chat", { text: t });
+    i.value = ""; chatLine(S.me.name, t, S.me.id); send("chat", { text: t });
   }
 
   // ---------- voice chat (WebRTC mesh, up to 4 people) ----------
@@ -714,10 +714,24 @@ const Mp = (() => {
   const BOWL = `<svg viewBox="0 0 12 12" width="1em" height="1em" style="vertical-align:-.1em"><path d="M2 6a4 3.5 0 0 1 8 0z" fill="#fff"/><path d="M1 6h10a5 5 0 0 1-10 0z" fill="#ff2a3c"/></svg>`;
   const clean = (text) => (isGuest() ? esc(text).replace(BAD, (w) => BOWL.repeat(w.length)) : esc(text));
 
-  chatLine = (who, text) => {
+  // Chat colors: see playerHue() in global.js. Signed in players can re-roll theirs on the tape menu.
+  const myHue = () => (signedIn() ? Global.data.chat.color : "");
+  const colorSend = send;                       // chat messages carry my picked color to the others
+  send = (type, data = {}) => colorSend(type, type === "chat" || type === "quick" ? { ...data, hue: myHue() } : data);
+
+  chatLine = (who, text, id, hue) => {
     const log = $("mpLog"), f = $("mpFloat"); if (!log || !f) return;
     const d = document.createElement("div"); d.className = "mpLine";
     d.innerHTML = who ? `<b>${clean(who)}:</b> ${clean(text)}` : `<i>${clean(text)}</i>`;
+    if (who && id) {
+      const mine = id === S.me?.id, color = chatColor(playerHue(id, mine ? myHue() : hue));
+      d.querySelector("b").style.color = color;
+      d.style.borderLeftColor = color;
+      if (mine) {                                        // MY messages: two strips and all bold
+        d.style.borderLeft = `calc(var(--u,1px)*6) double ${color}`;
+        d.style.fontWeight = "bold";
+      }
+    }
     log.appendChild(d); while (log.children.length > 50) log.firstChild.remove();
     log.scrollTop = log.scrollHeight;
     const c = d.cloneNode(true); f.appendChild(c); setTimeout(() => c.remove(), 7000);
@@ -752,7 +766,7 @@ const Mp = (() => {
     .replace("{who}", WHO()[q.who] || "someone").replace("{room}", ROOMS()[q.room] || "the cams")
     .replace("{player}", everyone().find((p) => p.id === q.player)?.name || "someone");
 
-  function sendQuick(q) { chatLine(S.me.name, quickText(q)); send("quick", q); }
+  function sendQuick(q) { chatLine(S.me.name, quickText(q), S.me.id); send("quick", q); }
 
   // draws one page of the menu into #mpQuick
   function quickPage(title, items, back) {
@@ -820,7 +834,7 @@ const Mp = (() => {
     }
     gMsg(type, d);
     if (type === "hello") send("beat", { night: S.night, by: S.createdBy, tape: S.tape });
-    if (type === "quick") { const t = quickText(d); if (t) chatLine(d.name, t); }
+    if (type === "quick") { const t = quickText(d); if (t) chatLine(d.name, t, d.from, d.hue); }
   };
   const baseCall = startCall;
   startCall = (id) => (isGuest() || id.startsWith("guest-") ? null : baseCall(id));
