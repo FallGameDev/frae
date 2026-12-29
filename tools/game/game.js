@@ -266,6 +266,7 @@ class Game {
     this.smooth.snapshot();
     this.tick = (this.tick || 0) + 1;
     Mp.tick();
+    CallUI.tick(this);                 // call pause / volume, and quieter sounds during calls
     if (!this.paused) {
       this.scripts.update();
       if (this.screen === "title") this.updateTitle();
@@ -296,7 +297,7 @@ class Game {
   go(screen) {
     if (screen !== "night") ItemBar.show(false);          // item bar: nights only
     Pause.game = this;
-    Pause.showButton(Pause.allowed(screen) && !Mp.active);   // II button: title, custom night and nights (not in multiplayer)
+    Pause.showButton(Pause.allowed(screen));   // II button
     if (screen !== "night" && Mp.active) Mp.reset();       // tell the others I am not in the night any more
     this.scripts.stopAll();
     this.layers = [];
@@ -521,9 +522,9 @@ class Game {
       yield* this.fade(ad, 1);
       this.scripts.stop("title");
       this.screen = "black";
-      // stays 5 seconds, or until you click
+      // stays 30 seconds, or click to skip
       let t = 0;
-      yield () => (t += TICK) >= 5 || this.mouse.down;
+      yield () => (t += TICK) >= 30 || this.mouse.down;
       yield* this.fade(ad, 0);
       this.startIntro();
     }.call(this));
@@ -633,7 +634,7 @@ class Game {
     ItemBar.attach(this);
     ItemBar.show(!Mp.active);            // shop items are off in multiplayer (they change the AI)
     Pause.attach(this);
-    Pause.showButton(!Mp.active);
+    Pause.showButton(true);
   }
 
   // --------------------------------------------------------------
@@ -730,7 +731,7 @@ class Game {
 
   updatePhone() {
     const n = this.n;
-    if (n.phone === "talking") n.callTime += TICK;
+    if (n.phone === "talking" && !CallUI.held(n)) n.callTime += TICK;
     // slide in / fade out smoothly
     const show = this.smooth.get("phoneShow") || 0;
     this.smooth.set("phoneShow", Math.max(0, Math.min(1, show + (n.phone === "off" ? -0.15 : 0.15))));
@@ -781,6 +782,7 @@ class Game {
     ctx.fillStyle = "#fff";
     ctx.fill(PHONE_ICON);
     ctx.restore();
+    CallUI.draw(ctx, this);            // pause + volume buttons
   }
 
   // --------------------------------------------------------------
@@ -1297,7 +1299,7 @@ class Game {
       const dx = m.x - 240;
       let pan = this.smooth.get("pan"), speed = 0;
       if (Math.abs(dx) > 150) speed = 10; else if (Math.abs(dx) > 50) speed = 5; else if (Math.abs(dx) > 20) speed = 2;
-      pan -= Math.sign(dx) * speed;
+      pan -= Math.sign(dx) * speed * (n.camp ? -1 : 1);      // camping: left goes right
       this.smooth.set("pan", Math.max(-60, Math.min(60, pan)));
     }
     if (!n.monitorUp && !n.powerOut) n.fanFrame = n.fanFrame % 9 + 1;      // fan blades spin
@@ -1307,6 +1309,8 @@ class Game {
     this.updateFlipBar();
     this.updateNightSounds();
     this.updatePhone();
+    Camp.update(n);
+    this.updateInside();
     if (n.placingTrap && !n.monitorUp) n.placingTrap = false;     // put the monitor down: no trap set
     if (this.tick % 15 === 0) this.noteSeen();
     if (this.n.hallucA !== undefined) {
@@ -1318,6 +1322,16 @@ class Game {
       if (k === "space" && !n.powerOut && (n.monitorFrame === 0)) this.flipMonitor();
     }
     if (Mp.active) this.mpPublish();         // tell the others about my camera, monitor and lights
+  }
+
+  // Someone who is inside does not wait for the monitor forever: they get you while you look at the office
+  updateInside() {
+    const n = this.n;
+    const who = n.chica.at === "Got You" ? "Chica" : n.bonnie.at === "Got You" ? "Bonnie" : null;
+    if (!who || n.monitorUp || n.monitorFrame || n.powerOut || Mp.isClient()) { n.insideT = 0; return; }
+    if (!n.insideT) n.insideWait = randFloat(3, 5);
+    n.insideT = (n.insideT || 0) + TICK;
+    if (n.insideT >= n.insideWait) { n.insideT = 0; this.jumpscare(who); }
   }
 
   // The office picture: lights, who is at the window, and the flicker
@@ -1359,6 +1373,7 @@ class Game {
     const n = this.n, pan = this.smooth.get("pan");
     // mute call button
     // the call banner: pick up or hang up
+    if (CallUI.click(this, x, y)) return;
     const pb = this.phoneBox();
     if (n.phone !== "off" && x >= pb.x && x <= pb.x + pb.w && y >= pb.y && y <= pb.y + pb.h) { this.phoneTap(); return; }
     if (n.camsUp) {
@@ -1386,6 +1401,7 @@ class Game {
     const n = this.n;
     const someoneIn = (side === "left" ? n.bonnie : n.chica).at === "Got You";
     const door = side + "Door", light = side + "Light", other = (side === "left" ? "right" : "left") + "Light";
+    if (n.camp) y = y > 205 ? 190 : y < 198 ? 210 : y;   // camping: the door and light buttons trade places
     if (y > 205) {                                  // light button
       if (n[light]) n[light] = false;
       else if (someoneIn) this.sp.nose.play("nose", "error");
@@ -1802,6 +1818,7 @@ class Game {
       if (Mp.active && Mp.viewers(room).length) { ctx.fillStyle = "#7bed9f"; ctx.fillText("+ " + Mp.viewers(room).join(", "), 48, 98); }
       ctx.restore();
     }
+    Camp.draw(ctx, n);                        // losing reality
     // monitor flipping up or down
     if (n.monitorFrame) draw(ctx, pic("moniter", `Moniter (${n.monitorFrame})`), 240, 180);
     this.drawNightInfo(ctx, a);
@@ -1866,37 +1883,29 @@ class Game {
       E("bonnie", "Weddy", "Left side", ["Stage", "Dining / Backstage", "West Hall", "Corner / Closet", "LEFT DOOR"],
         ["Show Stage", "Dining Area", "Backstage", "West Hall", "W. Hall Corner", "Supply Closet"],
         [["light", "Left light"], ["door", "Left door"]],
-        ["Wanders down the LEFT side to your left doorway.", "Check the left light. If she's standing there, shut the left door until she leaves."],
-        "If the left buttons stop working, she's already inside."),
+        ["Left light. See her: shut the left door."]),
       E("chica", "Cheddy", "Right side", ["Stage", "Dining", "Kitchen / Restrooms", "East Hall", "E. Corner", "RIGHT DOOR"],
         ["Show Stage", "Dining Area", "Kitchen", "Restrooms", "East Hall", "E. Hall Corner"],
         [["light", "Right light"], ["door", "Right door"]],
-        ["Wanders down the RIGHT side to your right doorway.", "Check the right light. If she's standing there, shut the right door until she leaves."],
-        "If the right buttons stop working, she's already inside."),
+        ["Right light. See her: shut the right door."]),
       E("freddy", "Eddie", "The leader", ["Stage", "Dining", "Restrooms", "Kitchen", "East Hall", "E. Corner", "RIGHT DOOR"],
         ["Show Stage", "Dining Area", "Restrooms", "Kitchen", "East Hall", "E. Hall Corner"],
         [["eye", "Watch him"], ["door", "Right door"]],
-        ["Waits until Weddy AND Cheddy leave the stage. Never moves while you watch his camera.", "Listen for his laugh: it means he moved."],
-        "At the E. Hall Corner, shut the right door before you switch cameras."),
+        ["Watch him. Shut the right door when he's close."]),
       E("foxy", "Endo", "Pirate Cove", ["Pirate Cove", "West Hall", "LEFT DOOR"], ["Pirate Cove", "West Hall"],
         [["cam", "Check the cove"], ["door", "Left door"]],
-        ["Hides behind the curtain. Looking at the cameras keeps him there longer.", "Once he's out, he RUNS down the West Hall to your left door."],
-        "Every bang on the shut door costs you power."),
+        ["Check Pirate Cove. Empty? Shut the left door."]),
       E(null, "Golden Eddie", "Very rare", ["W. Corner poster", "YOUR OFFICE"], ["W. Hall Corner"],
         [["monitor", "Lift the monitor"]],
-        ["A strange poster in the W. Hall Corner. Put the monitor down and he's sitting in your office."],
-        "Lift the monitor back up within 5 seconds."),
+        ["Lift the monitor back up, fast."]),
     ];
     const mech = [
-      { name: W1("Power"), pix: "power", text: ["Doors, lights and cameras all use power. The bars at the bottom left show how much right now.", "Hit 0% and the lights go out."],
-        tips: ["Check, react, open again. Don't keep doors shut 'just in case'."] },
-      { name: W1("Doors"), pix: "door", text: ["The top button by each door shuts it. Nobody gets through a shut door, but it drains a lot of power."] },
-      { name: W1("Lights"), pix: "light", text: ["The bottom button by each door lights the doorway, so you can see who's there."] },
-      { name: W1("Cameras"), pix: "monitor", text: ["SPACE (or the bar at the bottom) lifts the monitor. Click a camera on the map to look.", "The night moves a little faster while it's up."] },
-      { name: W1("The clock"), pix: "clock", text: ["12 AM to 6 AM, 90 seconds an hour. Everyone gets more active at 2, 3 and 4 AM."] },
-      { name: W1("Phone calls"), pix: "phone", text: ["On nights 1 to 5 the phone rings at the start. Pick up for advice, or hang up."] },
-      { name: W1("Power out"), pix: "skull", text: ["Everything shuts off and the doors open. Eddie's song plays in the left doorway, then he comes in."],
-        tips: ["Nothing stops him now. Hope 6 AM comes first (or use a battery pack)."] },
+      { name: W1("Power"), pix: "power", text: [W1("Everything uses power. At 0% the lights go out.")] },
+      { name: W1("Doors and lights"), pix: "door", text: [W1("Top button shuts the door. Bottom button shows who's there.")] },
+      { name: W1("Cameras"), pix: "monitor", text: [W1("SPACE opens the cameras.")] },
+      { name: W1("Don't camp"), pix: "eye", text: [W1("30 seconds with no cameras and you start losing reality. Look at a camera to fix it.")] },
+      { name: W1("The clock"), pix: "clock", text: [W1("Survive until 6 AM.")] },
+      { name: W1("Phone calls"), pix: "phone", text: [W1("Click to pick up or hang up. II pauses, + and - change volume.")] },
     ];
     const WHO = {
       "Show Stage": "Weddy, Cheddy and Eddie start here.", "Entrance": "Nobody walks through here.",
@@ -1906,8 +1915,7 @@ class Game {
       "E. Hall Corner": "Cheddy and Eddie, right before your RIGHT door.", "Backstage": "Weddy.",
       "Kitchen": "Cheddy and Eddie.", "Restrooms": "Cheddy and Eddie.",
     };
-    const cams = [{ name: W1("The map"), pix: "cam", map: map([]), text: ["Your office is the red square. The left hall leads to your LEFT door, the right hall to your RIGHT door."],
-        tips: ["Watching the cameras keeps Endo behind his curtain longer."] },
+    const cams = [{ name: W1("The map"), pix: "cam", map: map([]), text: ["Your office is the red square. The left hall leads to your LEFT door, the right hall to your RIGHT door."] },
       ...CAMERAS.map(c => ({ name: W1("CAM") + " " + label(c) + "  " + W1(c.room), pix: "cam", map: map([c.room]), text: [WHO[c.room] || ""] }))];
     const tonight = [];
     const TIP = { bonnie: "left light, left door", chica: "right light, right door", freddy: "watch the E. Hall Corner", foxy: "peek at Pirate Cove" };

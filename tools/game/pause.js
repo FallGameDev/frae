@@ -31,7 +31,16 @@ const Pause = {
   SCREENS: ["title", "custom", "night"],
 
   attach(game) { this.game = game; this.build(); },
-  allowed(screen) { return this.SCREENS.includes(screen); },
+  allowed(screen) { return Mp.active || this.SCREENS.includes(screen); },   // multiplayer: any screen
+
+  // Night 1: the pause button glows with "Read me for help!" until the journal is opened
+  hint(on) {
+    this.build();
+    this.btn.classList.toggle("help", on);
+    this.helpTag.hidden = !on || this.btn.hidden;
+    this.el.querySelector(".journal").classList.toggle("help", on);
+    this.el.querySelector(".journal").textContent = on ? "JOURNAL: Read me for help!" : "JOURNAL (HELP GUIDE)";
+  },
 
   // the II button shows on the title, custom night and night screens
   showButton(on) {
@@ -42,6 +51,7 @@ const Pause = {
   canPause() {
     const g = this.game;
     if (!g || !this.allowed(g.screen)) return false;
+    if (Mp.active) return true;                       // multiplayer: nothing stops, so always fine
     if (g.screen !== "night") return true;            // title / custom night screen: always
     const n = g.n;
     return !!n && !n.frozen && !n.jumpscare;          // a night: not mid-jumpscare
@@ -58,15 +68,19 @@ const Pause = {
   show() {
     if (this.open || !this.canPause()) return;
     this.open = true;
-    this.game.paused = true;
-    try { Sound.ctx.suspend(); } catch (e) {}
+    // Multiplayer: the menu is yellow and time keeps going for everyone (only your phone call waits).
+    const mp = Mp.active;
+    this.el.classList.toggle("mp", mp);
+    this.el.querySelector(".hint").textContent = mp ? "Time is still running! Esc = back to the game" : "Esc = resume";
+    this.game.held?.clear(); this.game.mouse.down = false;      // let go of lights and buttons
+    if (!mp) { this.game.paused = true; try { Sound.ctx.suspend(); } catch (e) {} }
     ItemBar.show(false);
     this.el.hidden = false;
     const g = this.game, n = g.n;
     // QUIT TO TITLE only makes sense in the main game when you're not on the title already
     // (Story Mode has no title screen, so its only way out is BACK TO HUB)
-    this.el.querySelector(".quit").hidden = Story.on || g.screen === "title";
-    this.el.querySelector(".hub").textContent = Story.on ? "BACK TO HUB" : "BACK TO TAPE SELECT";
+    this.el.querySelector(".quit").hidden = mp || Story.on || g.screen === "title";
+    this.el.querySelector(".hub").textContent = mp ? "LEAVE MULTIPLAYER" : Story.on ? "BACK TO HUB" : "BACK TO TAPE SELECT";
     // the little line under PAUSE: where you are
     let where = "TAPE " + TAPE;
     if (g.screen === "night") where += "  ·  NIGHT " + (g.level > 6 ? "C" : g.level) + "  ·  " + (n.hour === 0 ? 12 : n.hour) + " AM";
@@ -84,13 +98,13 @@ const Pause = {
     if (quiet) return;
     this.game.paused = false;
     try { Sound.ctx.resume(); } catch (e) {}
-    ItemBar.show(this.game.screen === "night");
+    ItemBar.show(this.game.screen === "night" && !Mp.active);
     canvas.focus();
   },
   // the tape calls this when its settings panel closes
   afterSettings() {
     if (!this.open) return;
-    this.game.paused = true;
+    this.game.paused = !Mp.active;
     this.el.hidden = false;
   },
   // QUIT TO TITLE (main game only)
@@ -126,6 +140,15 @@ const Pause = {
       #pauseMenu { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center;
         background: rgba(0,0,0,.78); font-family: "VCR OSD Mono", monospace; color: #fff; }
       #pauseMenu[hidden] { display: none; }
+      /* multiplayer: yellowish and see-through, so you can tell the game is still going */
+      #pauseMenu.mp { background: rgba(60,45,0,.6); }
+      #pauseMenu.mp .box { background: linear-gradient(#b8890c, #8a6400); }
+      /* Night 1 help highlight */
+      #pauseBtn.help, #pauseMenu button.help { border-color: #ffcf3f; animation: helpGlow 1s infinite alternate; }
+      #helpTag { position: absolute; right: calc(var(--u, 2px) * 30); top: calc(var(--u, 2px) * 8); z-index: 4; pointer-events: none;
+        background: #ffcf3f; color: #000; border: 2px solid #000; border-radius: 6px; padding: 2px 8px; font: calc(var(--u, 2px) * 9) "VCR OSD Mono", monospace; }
+      #helpTag[hidden] { display: none; }
+      @keyframes helpGlow { from { box-shadow: 0 0 2px #ffcf3f; } to { box-shadow: 0 0 16px 5px #ffcf3f; } }
       #pauseMenu .box { width: min(92vw, 420px); background: linear-gradient(#1846e0, #0d2fb8); border: 4px solid #fff;
         box-shadow: 10px 10px 0 #000; padding: 22px 24px; text-align: center; position: relative; overflow: hidden; }
       #pauseMenu .box::after { content: ""; position: absolute; inset: 0; pointer-events: none;
@@ -148,6 +171,9 @@ const Pause = {
     this.btn.onpointerdown = e => e.stopPropagation();
     this.btn.onclick = e => { e.stopPropagation(); this.btn.blur(); this.show(); };
     (document.getElementById("frame") || document.body).append(this.btn);
+    this.helpTag = document.createElement("div");
+    this.helpTag.id = "helpTag"; this.helpTag.hidden = true; this.helpTag.textContent = "Read me for help!";
+    (document.getElementById("frame") || document.body).append(this.helpTag);
 
     const el = this.el = document.createElement("div");
     el.id = "pauseMenu"; el.hidden = true; el.setAttribute("data-nomeme", "");
@@ -161,10 +187,13 @@ const Pause = {
         <div class="hint">Esc = resume</div>
       </div>`;
     el.querySelector(".resume").onclick = () => this.close();
-    el.querySelector(".journal").onclick = () => Journal.open(this.game.journal());
+    el.querySelector(".journal").onclick = () => { if (this.game.n) this.game.n.readGuide = true; Journal.open(this.game.journal()); };
     el.querySelector(".settings").onclick = () => { el.hidden = true; openSettings(); };
     el.querySelector(".quit").onclick = () => this.quit();
-    el.querySelector(".hub").onclick = () => this.toHub();
+    el.querySelector(".hub").onclick = async () => {
+      if (!Mp.active) return this.toHub();
+      await Mp.leave(); this.close(true); this.game.showTitle();
+    };
     document.body.append(el);
 
     // a night pauses by itself when you switch tabs or windows (not the title / custom screens)

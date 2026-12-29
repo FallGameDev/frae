@@ -22,7 +22,7 @@ const GUIDE_SLIDES = {
       "If she is standing in the window, press the LEFT DOOR button (the upper one) and keep it shut until she leaves. She goes back to the Dining Area."] },
     { title: "Too late?", text: ["If the door was open when she moved, she is INSIDE.",
       "Signs: the left buttons stop working (they buzz) and you hear breathing on the cameras.",
-      "She gets you the moment you put the monitor down. All you can do is hope for 6 AM."] },
+      "She gets you when you put the monitor down, or a few seconds later if you are already looking. Hope for 6 AM."] },
     GUIDE_POWER_TIP,
   ],
   Chica: [
@@ -33,7 +33,7 @@ const GUIDE_SLIDES = {
       "If she is standing in the window, press the RIGHT DOOR button (the upper one) and keep it shut until she leaves. She goes back to the East Hall."] },
     { title: "Too late?", text: ["If the door was open when she moved, she is INSIDE.",
       "Signs: the right buttons stop working (they buzz) and you hear breathing on the cameras.",
-      "She gets you the moment you put the monitor down."] },
+      "She gets you when you put the monitor down, or a few seconds later if you are already looking."] },
     GUIDE_POWER_TIP,
   ],
   Foxy: [

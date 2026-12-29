@@ -48,6 +48,9 @@ const Sound = {
     return s;
   },
 
+  // Turn every speaker except `keep` down to `level` (1 = normal). Used during phone calls.
+  duck(keep, level) { for (const s of this.speakers) if (s !== keep && s.duck !== level) { s.duck = level; s.apply(); } },
+
   // Silence everything (the game's "stop all sounds")
   stopAll() { for (const s of this.speakers) s.stopAll(); }
 };
@@ -68,13 +71,17 @@ class Speaker {
     this.music.connect(Sound.musicBus);
     this.sfx.connect(Sound.sfxBus);
     this.playing = new Map();     // sound name -> what is playing
+    this.duck = this.boost = 1;   // extra volume changes (ducking, call volume)
     this.setVolume(volume);
   }
 
   setVolume(v) {
     this.volume = Math.max(0, Math.min(100, v));
-    this.music.gain.value = this.sfx.gain.value = this.volume / 100;
+    this.apply();
   }
+  apply() { this.music.gain.value = this.sfx.gain.value = this.volume / 100 * this.duck * this.boost; }
+  pause() { for (const h of this.playing.values()) if (h.pause) h.pause(); }
+  resume() { for (const h of this.playing.values()) if (h.resume) h.resume(); }
 
   /* Play a sound. Starting a sound that is already playing on this
      speaker starts it over. Options: loop (repeat forever).
@@ -85,13 +92,26 @@ class Speaker {
     const handle = { done: true, stop() {} };
     if (!buffer) { if (!path) console.warn("No sound", group, name); return handle; }
     this.stop(name);
-    const src = Sound.ctx.createBufferSource();
-    src.buffer = buffer;
-    src.loop = !!o.loop;
     const gain = Sound.ctx.createGain();          // this sound's own volume (for fading out)
-    src.connect(gain).connect(MUSIC_NAMES.has(name) ? this.music : this.sfx);
+    gain.connect(MUSIC_NAMES.has(name) ? this.music : this.sfx);
+    let src, startedAt, at = 0, paused = false;   // `at` = how far in we were when paused
+    const start = () => {
+      src = Sound.ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = !!o.loop;
+      src.connect(gain);
+      src.onended = () => { handle.done = true; if (this.playing.get(name) === handle) this.playing.delete(name); };
+      startedAt = Sound.ctx.currentTime;
+      src.start(0, at);
+    };
     handle.done = false;
     handle.stop = () => { try { src.stop(); } catch (e) {} handle.done = true; };
+    handle.pause = () => {
+      if (paused || handle.done) return;
+      paused = true; at += Sound.ctx.currentTime - startedAt;
+      src.onended = null; src.stop();
+    };
+    handle.resume = () => { if (paused && !handle.done) { paused = false; start(); } };
     // fade to silence over `secs` seconds, then stop
     handle.fadeOut = secs => {
       const t = Sound.ctx.currentTime;
@@ -99,8 +119,7 @@ class Speaker {
       gain.gain.linearRampToValueAtTime(0, t + secs);
       try { src.stop(t + secs); } catch (e) {}
     };
-    src.onended = () => { handle.done = true; if (this.playing.get(name) === handle) this.playing.delete(name); };
-    src.start();
+    start();
     this.playing.set(name, handle);
     return handle;
   }
