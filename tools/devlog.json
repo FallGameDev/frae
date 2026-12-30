@@ -839,5 +839,8 @@
    2
   ],
   "text": "Don't like your chat color? Roll a new one in Settings > Account on the tape menu."
- }
+ },
+  {"date": "2026-12-30", "tapes": [1, 2], "text": "Added Switch support, and a screen for devices that can't run the game."},
+  {"date": "2026-12-30", "tapes": [1, 2], "text": "The Settings button says BACK when you haven't changed anything."},
+  {"date": "2026-12-30", "tapes": [2], "text": "The Peepeepoopoo Monster now leaves after 15 seconds of mask. The mask holds a bit more air."}
 ]
