@@ -755,8 +755,21 @@ function buildSettings() {
     el("button", { class: "confirm", onclick: closeSettings }, T("CONFIRM"))
   );
 }
+// The bottom button says BACK until something is actually different from when Settings opened
+let settingsAtOpen = "";
+const settingsNow = () => JSON.stringify([settings, Global.data.visuals.font]);
+function labelConfirm() {
+  const b = $("#settingsPanel .confirm");
+  if (b) b.textContent = T(settingsNow() === settingsAtOpen ? "BACK" : "CONFIRM");
+}
+// sliders and buttons both end up here, after their own handler has changed the setting
+["input", "click"].forEach(type => document.addEventListener(type, e => {
+  if (e.target.closest && e.target.closest("#settingsPanel")) setTimeout(labelConfirm, 0);
+}));
 function openSettings() {
+  settingsAtOpen = settingsNow();
   buildSettings();
+  labelConfirm();
   $("#settingsPanel").hidden = false;
   game.paused = !Mp.active;      // (multiplayer never freezes)
   if (typeof Muffle !== "undefined") Muffle.on("settings");     // the song sounds muffled while Settings is open
