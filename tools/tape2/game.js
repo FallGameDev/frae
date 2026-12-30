@@ -250,7 +250,7 @@ const CAM_TIME_SPEED = 1.15;                     // the clock runs this much fas
 // THE MASK'S OXYGEN: it runs out after OXYGEN_SECONDS of wearing it and fills back up in OXYGEN_REFILL seconds.
 // Out of air: the mask comes off and can't go back on for OUT_OF_AIR seconds, everyone takes 1-2 steps closer,
 // and the screen goes dark red at the edges for that long.
-const OXYGEN_SECONDS = 14, OXYGEN_REFILL = 8, OUT_OF_AIR = 15;
+const OXYGEN_SECONDS = 17, OXYGEN_REFILL = 8, OUT_OF_AIR = 15;
 const MASK_MUSIC_SPEED = 1.35;                   // the music box winds down this much faster while the mask is on
 
 function fileFromUrl() {
@@ -322,7 +322,7 @@ class Game {
     Mp.init({
       tape: TAPE, maxNight: 6, getGame: () => this,
       // the parts of game.n the host sends to everybody (5 times a second)
-      syncPaths: ["hour", "clock", "at", "ai", "visit", "bbIn", "mangleIn", "mangleAttack", "puppet", "musicBox", "foxy", "endo", "shadow"],
+      syncPaths: ["hour", "clock", "at", "ai", "visit", "bbIn", "bbCount", "mangleIn", "mangleAttack", "puppet", "musicBox", "foxy", "endo", "shadow"],
       start: level => { Sound.stopAll(); this.level = level; this.died = false; this.startNight(); },   // (stop the title song first)
       onSnap: old => this.mpSnap(old),
       onEvent: (name, arg, from) => this.mpEvent(name, arg, from),
@@ -1036,7 +1036,9 @@ class Game {
      -------------------------------------------------------------- */
   updateCharacters() {
     const n = this.n;
+    this.updateBBVent();
     for (const who of Object.keys(PATHS)) {
+      if (who === "bb" && n.at.bb === "ventL") continue;     // at the vent only the mask count moves him
       if (n.ai[who] <= 0 || n.at[who] === "office" || n.at[who] === "gone") continue;
       n.wait[who] -= TICK;
       if (n.wait[who] > 0) continue;
@@ -1099,6 +1101,16 @@ class Game {
     n.at[who] = PATHS[who][0];
     n.wait[who] = randFloat(6, 9);
     if (who === "bb") this.sp.bb.play("BB", "Hi!");
+  }
+
+  // BB at the left vent: the count goes UP with the mask on and DOWN with it off.
+  // +15 = he leaves, -15 = he gets in. It starts at 0 every time he shows up.
+  updateBBVent() {
+    const n = this.n;
+    if (n.at.bb !== "ventL") { n.bbCount = 0; return; }
+    n.bbCount = (n.bbCount || 0) + (this.worldMask() ? TICK : -TICK);
+    if (n.bbCount >= 15) { n.bbCount = 0; this.sendBack("bb"); }
+    else if (n.bbCount <= -15) { n.bbCount = 0; this.bbEnters(); }
   }
 
   // BB gets in: he laughs, and your lights stop working until 6 AM

@@ -79,7 +79,7 @@ const GUIDE_SLIDES = {
   ],
   bb: () => [
     { title: CAST.bb.name, text: ["Route: " + guideRoute("bb") + ". You hear him laugh when he moves."] },
-    { title: "The left vent", text: ["Check the left vent light (A). Mask on while he is in the opening and he goes back to CAM 10."] },
+    { title: "The left vent", text: ["Check the left vent light (A). Keep the mask on until he leaves. It counts up to 15 with the mask on and down with it off. At -15 he gets in."] },
     { title: "If he gets in", text: ["He does not hurt you himself, but your flashlight and vent lights stop working until 6 AM.",
       "Without the flashlight you cannot stop " + CAST.foxy.name + "."] },
   ],
