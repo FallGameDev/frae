@@ -750,10 +750,25 @@
     );
   }
 
-  /* ---------- Menu music: Chapter 2's title song ---------- */
-  const song = new Audio("tools/tape2/title.mp3");
+  /* ---------- Menu sounds: the clips for each sound design (Pixel = the built-in beeps) ---------- */
+  const SOUND_PACKS = {
+    lolz: new Audio("snd/menu/meow.mp3"),
+    fard: new Audio("snd/menu/fart.mp3"),
+    keyboard: new Audio("snd/menu/click.mp3")
+  };
+
+  /* ---------- Menu music: Chapter 1's or Chapter 2's title song ---------- */
+  const SONGS = { frae1: "1/assets/snd/stage/menu.mp3", frae2: "tools/tape2/title.mp3" };
+  const song = new Audio();
   song.loop = true;
-  function musicVolume() { song.volume = Math.min(1, Math.max(0, Global.vol("music") * bothGet("music", 100) / 100)); }
+  function musicVolume() {
+    const src = SONGS[Global.data.sound.menuMusic] || SONGS.frae2;
+    if (song.getAttribute("src") !== src) {                    // picked a different song
+      const playing = !song.paused;
+      song.src = src;
+      if (playing) song.play().catch(() => {});
+    }
+    song.volume = Math.min(1, Math.max(0, Global.vol("music") * bothGet("music", 100) / 100)); }
   function startMusic() { musicVolume(); if (song.paused) song.play().catch(() => {}); }   // browsers wait for a click or key
   startMusic();
   addEventListener("pointerdown", startMusic);
@@ -762,6 +777,15 @@
   /* ---------- Tiny retro sound effects (no audio files needed) ---------- */
   let audio;
   function beep(freq, len, type = "square") {
+    // Sound design (Settings > Sound): anything but Pixel plays a clip instead of the beep
+    const clip = SOUND_PACKS[Global.data.sound.design];
+    if (clip) {
+      const a = clip.cloneNode();                              // a copy, so fast clicks can overlap
+      a.volume = Math.min(1, Math.max(0, Global.vol("sfx")));
+      if (freq < 200) a.playbackRate = .7;                     // the "nope" buzz plays lower
+      a.play().catch(() => {});
+      return;
+    }
     try {
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();
       const osc = audio.createOscillator();
@@ -918,6 +942,12 @@
       row("Master", "everything", ...slider(() => s.master, x => s.master = x)),
       row("Music", "songs and music boxes", ...slider(() => s.music, x => s.music = x)),
       row("Sound effects", "everything else (and these beeps)", ...slider(() => s.sfx, x => s.sfx = x)),
+      h("h3", {}, "MAIN MENU"),
+      row("Main menu music", "", choice([["FRAE 1", "frae1"], ["FRAE 2", "frae2"]], s.menuMusic || "frae2",
+        x => { s.menuMusic = x; Global.save(); musicVolume(); })),
+      row("Sound design", "the menu's click sounds", choice(
+        [["Pixel", "pixel"], ["Lolz", "lolz"], ["fard!?!?!?", "fard"], ["Keyboard", "keyboard"]], s.design || "pixel",
+        x => { s.design = x; Global.save(); }, false, { "data-nomeme": true })),
       note("These turn every tape up or down. Each tape's own Music and Sound sliders still work on top.")
     );
   }
