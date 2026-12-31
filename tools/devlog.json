@@ -844,5 +844,6 @@
   {"date": "2026-12-30", "tapes": [1, 2], "text": "The Settings button says BACK when you haven't changed anything."},
   {"date": "2026-12-30", "tapes": [2], "text": "The Peepeepoopoo Monster now leaves after 15 seconds of mask. The mask holds a bit more air."},
   {"date": "2026-12-31", "tapes": [1, 2], "text": "New main menu with both chapters in one place."},
-  {"date": "2026-12-31", "tapes": [1, 2], "text": "Main menu uses the VCR font, and Continue has a Night 6 button once you unlock it."}
+  {"date": "2026-12-31", "tapes": [1, 2], "text": "Main menu uses the VCR font, and Continue has a Night 6 button once you unlock it."},
+  {"date": "2026-12-31", "tapes": [1, 2], "text": "Pick the main menu music and click sounds in Settings > Sound."}
 ]
