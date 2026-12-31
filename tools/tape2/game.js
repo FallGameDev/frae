@@ -527,7 +527,7 @@ class Game {
     this.claimOG();                                         // OG achievement + bonus EXP (until Nov 10)
     if (!Story.on) this.skipFromUrl();
     if (Story.on) { const go = () => this.storyBoot(); return needsWarning(this.file) ? showWarning(go) : go(); }
-    if (needsWarning(this.file)) showWarning(() => this.showTitle()); else this.showTitle();
+    if (needsWarning(this.file)) showWarning(() => this.fromMenu()); else this.fromMenu();
   }
 
   /* =================================================================
@@ -587,7 +587,19 @@ class Game {
     return items;
   }
 
+  // Coming from the main menu (?go=new, continue, custom, night6, dine): start that right away
+  fromMenu() {
+    const url = new URL(location.href), go = url.searchParams.get("go");
+    if (!go) return this.showTitle();
+    url.searchParams.delete("go");                 // so a reload can't overwrite the file again
+    history.replaceState(null, "", url);
+    this.level = this.progress.night;
+    this.choose(go);
+  }
+
   showTitle() {
+    // The old title menu is gone: go to the main menu (multiplayer keeps it behind the lobby, ?title keeps it for testing)
+    if (!Story.on && !Mp.active && !/[?&](via|mp|title)\b/.test(location.search)) return void (location.href = "../");
     if (Story.on) return this.storyDone();      // Story Mode has no title screen
     this.go("title");
     Sound.stopAll();
