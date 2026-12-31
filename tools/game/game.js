@@ -373,7 +373,7 @@ class Game {
     await Promise.all([Demo.check(), loadItemsQuick()]);   // server time + who is signed in + shop items
     this.claimOG();                                         // OG achievement + bonus EXP (until Nov 10)
     if (Story.on) return this.storyBoot();
-    this.showTitle();
+    this.fromMenu();
     // a 1 in 1000 surprise when the game opens: eyes stare at you for 10 seconds
     if (chance(1000)) {
       const eyes = this.overlay("hallucinations", "Bonnie Eyes");
@@ -381,7 +381,19 @@ class Game {
     }
   }
 
+  // Coming from the main menu (?go=new, continue, custom, night6, dine): start that right away
+  fromMenu() {
+    const url = new URL(location.href), go = url.searchParams.get("go");
+    if (!go) return this.showTitle();
+    url.searchParams.delete("go");                 // so a reload can't overwrite the file again
+    history.replaceState(null, "", url);
+    this.level = this.progress.night;
+    this.choose(go);
+  }
+
   showTitle() {
+    // The old title menu is gone: go to the main menu (multiplayer keeps it behind the lobby, ?title keeps it for testing)
+    if (!Story.on && !Mp.active && !/[?&](via|mp|title)\b/.test(location.search)) return void (location.href = "../");
     if (Story.on) return this.storyDone();      // Story Mode has no title screen
     this.go("title");
     Sound.stopAll();
