@@ -829,7 +829,11 @@ const Mp = (() => {
     if (theirGuest && (type === "chat" || type === "rtc")) return;      // guests: quick chat only, no voice
     if (type === "rtc" && isGuest()) return;
     if (type === "beat") {
-      if (d.tape && d.tape !== S.tape) return;
+      if (d.tape && d.tape !== S.tape) {
+        // joining from the main menu: this lobby is for the other chapter, so hop over
+        if (!heardBeat && !S.createdBy) location.replace("../" + d.tape + "/?via=" + S.code);
+        return;
+      }
       heardBeat = true; if (d.by) S.createdBy = d.by;
     }
     gMsg(type, d);
@@ -901,9 +905,9 @@ const Mp = (() => {
   const gInit = api.init;
   api.init = (o) => {
     gInit(o);
-    const via = new URLSearchParams(location.search).get("via");
-    if (!via || api.invited) return; api.invited = true;
-    const go = async () => { await api.openLobby(); if (S.me && $("mpLobby")) joinCode(via); };
+    const q = new URLSearchParams(location.search), via = q.get("via"), make = q.get("mp") === "create";
+    if ((!via && !make) || api.invited) return; api.invited = true;
+    const go = async () => { await api.openLobby(); if (S.me && $("mpLobby")) via ? joinCode(via) : create(); };
     setTimeout(() => (signedIn() || guest ? go() : loginScreen(go)), 600);
   };
 
