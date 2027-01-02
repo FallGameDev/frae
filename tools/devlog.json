@@ -845,5 +845,8 @@
   {"date": "2026-12-30", "tapes": [2], "text": "The Peepeepoopoo Monster now leaves after 15 seconds of mask. The mask holds a bit more air."},
   {"date": "2026-12-31", "tapes": [1, 2], "text": "New main menu with both chapters in one place."},
   {"date": "2026-12-31", "tapes": [1, 2], "text": "Main menu uses the VCR font, and Continue has a Night 6 button once you unlock it."},
-  {"date": "2026-12-31", "tapes": [1, 2], "text": "Pick the main menu music and click sounds in Settings > Sound."}
+  {"date": "2026-12-31", "tapes": [1, 2], "text": "Pick the main menu music and click sounds in Settings > Sound."},
+  {"date": "2027-01-02", "tapes": [1, 2], "text": "Death guide pages now have pictures."},
+  {"date": "2027-01-02", "tapes": [1, 2], "text": "The pause menu shows your session ID."},
+  {"date": "2027-01-02", "tapes": [2], "text": "Withered Endo's stare has a size gauge, and the mask shows how long until the Peepeepoopoo Monster leaves."}
 ]

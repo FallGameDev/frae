@@ -238,10 +238,18 @@ def write_page():
     code = open(os.path.join(HERE, 'global.js'), encoding='utf-8').read() + '\n\n' + code
     # light mode for weak PCs + multiplayer (shared by both tapes) go very first, before the game code runs
     code = open(os.path.join(HERE, 'lowend.js'), encoding='utf-8').read() + '\n\n' + open(os.path.join(HERE, 'multiplayer.js'), encoding='utf-8').read() + '\n\n' + code
+    code += '\n\n' + open(os.path.join(HERE, 'trolls.js'), encoding='utf-8').read()
     ui = open(os.path.join(HERE, 'ui.js'), encoding='utf-8').read()
     shell = open(os.path.join(HERE, 'game_shell.html'), encoding='utf-8').read()
     html = shell.replace('/*GAME*/', code).replace('/*UI*/', ui)
-    open(os.path.join(OUT, 'index.html'), 'w', encoding='utf-8').write(html)
+    # keep the device gate that was added to the built page
+    page = os.path.join(OUT, 'index.html')
+    if os.path.exists(page):
+        old = open(page, encoding='utf-8').read()
+        a, b = old.find('<!--gate-->'), old.find('<!--/gate-->')
+        if a >= 0 and '<!--gate-->' not in html:
+            html = html.replace('<meta charset="UTF-8">', '<meta charset="UTF-8">\n' + old[a:b + 12], 1)
+    open(page, 'w', encoding='utf-8').write(html)
 
 
 def main():

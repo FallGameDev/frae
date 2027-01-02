@@ -187,6 +187,7 @@ const Mp = (() => {
   // ---------- public API ----------
   const api = {
     get active() { return !!S.code; },
+    get code() { return S.code; },      // lobby code, so one troll can hit the whole lobby
     isHost, isClient: () => !!S.code && !isHost(),     // clients must NOT run the AI
     playerCount: () => 1 + S.peers.size,
 
