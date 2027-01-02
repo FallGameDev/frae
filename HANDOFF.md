@@ -181,3 +181,8 @@ Built from the FNaF 2 Scratch project (not in the repo, ~40 MB):
 - One menu for both chapters (background img/menu-bg.jpg, music tools/tape2/title.mp3). Tapes open with `?file=N&go=new|continue|custom|night6|dine`, `?mp=create` or `?via=CODE`; `fromMenu()` in each game.js handles `go`.
 - `showTitle()` sends players back to the root menu. Add `?title` to a tape's address to see the old title screen when testing.
 - Settings > Game writes to both `frae1-settings` and `frae2-settings`.
+
+## Session IDs + dev trolls (2027-01-02)
+- `tools/trolls.js` (pasted in last by both builds): a UUID per page load, pinged every 2 s (`session_ping`), deleted on `pagehide`, stale rows removed after 5 minutes. Shown at the bottom of the pause menu.
+- Menu Settings > DEV TROLLS (FallGameDev only, enforced by `dev_accounts` in the database). Files in `trolls/`. Run `supabase/trolls.sql` once.
+- VHS guide pictures: `vhsPortrait` / `vhsDiagram` in tools/game/vhs.js.

@@ -893,7 +893,9 @@
   /* ---------- tabs ---------- */
   function drawSettings() {
     stabs.innerHTML = "";
-    for (const t of TABS) {
+    // the extra tab only shows for the owner (the database checks again on every troll)
+    const owner = Cloud.signedIn() && (Cloud.profile?.username || "").toLowerCase() === "fallgamedev";
+    for (const t of owner ? [...TABS, "DEV TROLLS"] : TABS) {
       const b = h("button", { class: "stab" + (t === tab ? " on" : ""), onclick: () => { tab = t; beep(520, .05); drawSettings(); } });
       b.innerHTML = SOUL_SVG + t;
       stabs.append(b);
@@ -903,7 +905,32 @@
     else if (tab === "VISUALS") drawVisuals();
     else if (tab === "SOUND") drawSound();
     else if (tab === "PARENTAL") drawParental();
+    else if (tab === "DEV TROLLS") drawTrolls();
     else drawAccount();
+  }
+
+  /* ---------- DEV TROLLS ---------- */
+  let trollId = "", trollAll = true;
+  function drawTrolls() {
+    const box = h("input", { type: "text", class: "pinbox", placeholder: "Session ID", value: trollId, style: "width:100%;font-size:14px;letter-spacing:0" });
+    box.addEventListener("input", () => trollId = box.value.trim());
+    const out = h("div");
+    const send = async cmd => {
+      try {
+        const hit = await Cloud.call("/rest/v1/rpc/dev_troll", { method: "POST", json: { sid: trollId, cmd, whole: trollAll } });
+        out.replaceChildren(note(hit ? "Sent to " + hit + " player(s)." : "No one has that session ID.", hit ? "good" : "bad"));
+      } catch (e) { out.replaceChildren(note(e.message, "bad")); }
+    };
+    const line = (label, ...list) => row(label, "", h("div", { class: "spair" },
+      ...list.map(([text, cmd]) => h("button", { class: "sbtn", onclick: () => send(typeof cmd === "function" ? cmd() : cmd) }, text))));
+    sbody.append(h("h3", {}, "DEV TROLLS"), box,
+      row("Target", "lobby = everyone in their multiplayer game", choice([["WHOLE LOBBY", true], ["ONE PLAYER", false]], trollAll, x => trollAll = x)),
+      line("Jimothy cams", ["ON", { do: "cams", on: true }], ["OFF", { do: "cams", on: false }]),
+      line("Jimothy in the hall", ["HARMLESS", { do: "hall", mode: "safe" }], ["KILLS IN 10s", { do: "hall", mode: "lethal" }], ["REMOVE", { do: "hall", mode: "off" }]),
+      line("Force kill", ["BY JIMOTHY", () => ({ do: "kill", kind: trollAll ? "all-jim" : "jim" })], ["BY NOTHING (lol)", () => ({ do: "kill", kind: trollAll ? "all-lol" : "lol" })]),
+      line("Jimothy song", ["PLAY", { do: "song", on: true }], ["STOP", { do: "song", on: false }]),
+      line("Power / battery", ["-25", { do: "power", take: 25 }], ["SET TO -99", { do: "power", set: -99 }], ["REFILL", { do: "power", set: 100 }]),
+      out);
   }
 
   /* ---------- VISUALS ---------- */
