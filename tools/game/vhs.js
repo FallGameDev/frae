@@ -109,22 +109,31 @@ class VhsGuide {
     vhsText(ctx, String(s.title).toUpperCase(), 30, 104, 20, { color: VHS_CYAN });
     ctx.fillStyle = "rgba(255,255,255,0.8)";
     ctx.fillRect(30, 112, 420, 2);
-    let y = 136;
+    // the picture on the right: who got you on page 1, then a diagram for each page
+    if (this.art) this.art(ctx, 325, 126, 125);
+    else if (this.page === 0) vhsPortrait(ctx, 325, 126, 125);
+    else vhsDiagram(ctx, s, 325, 126, 125);
+    // shrink the words until they fit beside the picture
+    let size = 13;
+    const tall = () => { ctx.font = size + "px " + VHS_FONT;
+      return [...(s.text || []), s.tip ? "TIP: " + s.tip : ""].reduce((h, p) => h + (p ? vhsWrap(ctx, p, 282).length * (size + 4) + 7 : 0), 0); };
+    while (size > 8 && tall() > 172) size--;
+    let y = 132;
     // the words appear quickly, like a typed caption
     let budget = Math.floor(this.pageT * 260);
-    ctx.font = "13px " + VHS_FONT;
+    ctx.font = size + "px " + VHS_FONT;
     for (const para of s.text || []) {
-      for (const line of vhsWrap(ctx, para, 420)) {
+      for (const line of vhsWrap(ctx, para, 282)) {
         if (budget <= 0) break;
-        vhsText(ctx, line.slice(0, budget), 30, y, 13);
+        y += size + 4;
+        vhsText(ctx, line.slice(0, budget), 30, y - 4, size);
         budget -= line.length;
-        y += 18;
       }
-      y += 8;
+      y += 7;
     }
     if (s.tip && budget > 0) {
-      ctx.font = "12px " + VHS_FONT;
-      for (const line of vhsWrap(ctx, "TIP: " + s.tip, 420)) { vhsText(ctx, line, 30, y, 12, { color: VHS_CYAN }); y += 17; }
+      ctx.font = size + "px " + VHS_FONT;
+      for (const line of vhsWrap(ctx, "TIP: " + s.tip, 282)) { y += size + 4; vhsText(ctx, line, 30, y - 4, size, { color: VHS_CYAN }); }
     }
     // bottom: the tape counter and the buttons
     vhsText(ctx, "SP " + vhsCounter(this.t), 450, 312, 11, { align: "right", color: "rgba(255,255,255,0.7)" });
@@ -145,6 +154,56 @@ class VhsGuide {
     vhsText(ctx, label, x + w / 2 + 9, y + 17, 13, { align: "center" });
     ctx.globalAlpha = 1;
   }
+}
+
+// Page 1: a picture of whoever caught you (Tape 2 draws its character, Tape 1 the custom night face)
+function vhsPortrait(ctx, x, y, w) {
+  const game = Pause.game, who = game && game.killer;
+  if (!who) return;
+  ctx.save();
+  ctx.fillStyle = "#000"; ctx.fillRect(x, y, w, w);
+  ctx.beginPath(); ctx.rect(x, y, w, w); ctx.clip();
+  if (typeof CAST !== "undefined") drawActor(ctx, who, [x + 5, y + 5, x + w - 5, y + w - 5], { mode: "body", still: true });
+  else if (who === "Golden") draw(ctx, pic("Golden", "YellowBear"), x + w / 2, y + w / 2 + 8, { size: 35 });
+  else game.drawFace(ctx, who.toLowerCase(), x + w / 2, y + w / 2, w - 8);
+  ctx.restore();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.strokeRect(x, y, w, w);
+}
+
+// Every other page: your office from above with the danger spot flashing, plus the thing to use
+function vhsDiagram(ctx, s, x, y, w) {
+  const head = s.title.toLowerCase(), all = (head + " " + (s.text || []).join(" ")).toLowerCase();
+  const has = re => re.test(head);
+  const label = (t, ly) => vhsText(ctx, t, x + w / 2, ly, 11, { align: "center", color: VHS_CYAN });
+  ctx.save();
+  ctx.strokeStyle = "#fff"; ctx.fillStyle = "#fff"; ctx.lineWidth = 3;
+  // the office map
+  ctx.strokeRect(x + 22, y + 14, w - 44, 66);
+  ctx.beginPath(); ctx.arc(x + w / 2, y + 60, 6, 0, 7); ctx.fill();
+  label("YOU", y + 77);
+  const side = /left/.test(all) ? "left" : /right/.test(all) ? "right" : /hall/.test(all) ? "hall" : null;
+  if (side) {
+    ctx.fillStyle = Date.now() % 700 < 450 ? "#ffcf3f" : "#ff3b5c";
+    if (side === "hall") ctx.fillRect(x + w / 2 - 18, y + 9, 36, 10);
+    else ctx.fillRect(side === "left" ? x + 17 : x + w - 27, y + 30, 10, 32);
+    label((side === "hall" ? "HALL" : side.toUpperCase() + " SIDE"), y + 8);
+  }
+  // the tool for this page
+  const cx = x + w / 2, cy = y + 112;
+  ctx.fillStyle = "#fff"; ctx.beginPath();
+  let word;
+  if (has(/rewind/)) { word = "6 AM = WIN"; ctx.arc(cx, cy, 22, 0, 7); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + 16); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - 12); ctx.stroke(); }
+  else if (/mask/.test(head) || /put the mask/.test(all)) { word = "MASK ON"; ctx.ellipse(cx, cy, 24, 22, 0, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.arc(cx - 9, cy - 4, 5, 0, 7); ctx.arc(cx + 9, cy - 4, 5, 0, 7); ctx.fill(); }
+  else if (has(/wind|late|music/)) { word = "WIND IT UP"; ctx.strokeRect(cx - 20, cy - 12, 40, 30); ctx.moveTo(cx + 20, cy); ctx.lineTo(cx + 34, cy); ctx.arc(cx + 34, cy - 7, 7, 1.6, 6); ctx.stroke(); }
+  else if (has(/battery|power/)) { word = "SAVE POWER"; ctx.strokeRect(cx - 24, cy - 12, 46, 24); ctx.fillRect(cx + 22, cy - 5, 5, 10); ctx.fillRect(cx - 20, cy - 8, 12, 16); }
+  else if (has(/stare/)) { word = "TAP IN RHYTHM"; ctx.arc(cx, cy, 22, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.arc(cx, cy, 13, 0, 7); ctx.fill(); }
+  else if (has(/listen/)) { word = "LISTEN"; for (const r of [7, 15, 23]) { ctx.beginPath(); ctx.arc(cx - 12, cy, r, -0.9, 0.9); ctx.stroke(); } }
+  else if (has(/door/) || /door button/.test(all)) { word = "LIGHT, THEN DOOR"; ctx.strokeRect(cx - 14, cy - 22, 28, 44); ctx.arc(cx + 6, cy, 3, 0, 7); ctx.fill(); }
+  else if (/flash|light/.test(all)) { word = "USE THE LIGHT"; ctx.fillRect(cx - 28, cy - 7, 24, 14); ctx.moveTo(cx - 4, cy - 12); ctx.lineTo(cx + 30, cy - 22); ctx.lineTo(cx + 30, cy + 22); ctx.lineTo(cx - 4, cy + 12); ctx.globalAlpha = 0.6; ctx.fill(); }
+  else { word = "CHECK CAMERAS"; ctx.strokeRect(cx - 28, cy - 18, 56, 36); ctx.arc(cx, cy, 7, 0, 7); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  label(word, y + 150);
+  ctx.restore();
 }
 
 // White VCR text with the slight red / cyan edges of an old TV
