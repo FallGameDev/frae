@@ -1239,6 +1239,35 @@ class Game {
     if (st.danger >= 1) { n.stare = null; this.jumpscare("foxy"); return; }
     if (st.t >= st.need) { st.won = TICK; this.sp.flicker.stopAll(); }
   }
+  // Size gauge on the right: red = bad, green = the perfect spot, the arrow = the head right now
+  drawStareGauge(ctx, rel) {
+    const x = 436, top = 60, h = 230, lo = 0.55, hi = 1.45;                 // lo..hi = every size the head can be
+    const yOf = v => top + h - (clamp(v, lo, hi) - lo) / (hi - lo) * h;     // bigger head = higher up
+    ctx.save();
+    ctx.fillStyle = "#000"; ctx.fillRect(x - 3, top - 3, 22, h + 6);
+    ctx.fillStyle = "#d81e2c"; ctx.fillRect(x, top, 16, h);
+    ctx.fillStyle = "#2ee05a"; ctx.fillRect(x, yOf(1.14), 16, yOf(0.93) - yOf(1.14));   // same limits as updateStare
+    const y = yOf(rel);
+    ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x - 2, y); ctx.lineTo(x - 17, y - 9); ctx.lineTo(x - 17, y + 9); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  // How much longer the mask has to stay on before the monster leaves the left vent.
+  // Only drawn with the mask on, so it never gives away that he is there.
+  drawMonsterWait(ctx) {
+    const n = this.n;
+    if (!n.maskUp || n.at.bb !== "ventL" || n.stare) return;
+    const count = n.bbCount || 0;                                           // 15 = he leaves (updateCharacters)
+    ctx.save();
+    ctx.fillStyle = "#000"; ctx.fillRect(137, 287, 206, 16);
+    ctx.fillStyle = "#333"; ctx.fillRect(140, 290, 200, 10);
+    ctx.fillStyle = "#2ee05a"; ctx.fillRect(140, 290, 200 * clamp(count / 15, 0, 1), 10);
+    ctx.restore();
+    this.text(ctx, W("Office", "KEEP THE MASK ON") + "  " + Math.max(0, Math.ceil(15 - count)) + "s", 240, 272,
+      { size: 10, align: "center", font: "Press Start 2P", shadow: "#000" });
+  }
+
   drawStare(ctx) {
     const st = this.n.stare;
     // the office goes almost black
@@ -1251,6 +1280,7 @@ class Game {
       { size: st.ring * 100, alpha: st.won ? 1 - st.won / 0.7 : 1, bright: st.pump * 25 });
     draw(ctx, pic("Stare", "head"), x, y, { size: st.s * 100, bright: -st.danger * 20 });
     if (st.won) return;
+    this.drawStareGauge(ctx, st.s / st.ring);
     // red closing in as he gets closer to getting you
     if (st.danger > 0) {
       const g = ctx.createRadialGradient(240, 180, 90, 240, 180, 300);
@@ -2430,6 +2460,7 @@ class Game {
     this.drawHurt(ctx);                       // out of air: dark red edges
     Camp.draw(ctx, n);                        // losing reality
     this.drawHud(ctx, a);
+    this.drawMonsterWait(ctx);
     if (n.halluc && !n.camsUp) {
       if (n.halluc === "bbEyes") drawSpot(ctx, EXTRA_SPOTS.bbEyes, SX(pan + 100), SY(-150), 50);
       else draw(ctx, pic("Sprite67", "costume1"), 240, 180);
